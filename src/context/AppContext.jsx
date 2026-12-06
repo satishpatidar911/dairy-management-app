@@ -160,19 +160,34 @@ export const AppProvider = ({ children }) => {
 
   // 🏢 2.1 Dairy Centers / Plants List (Saved Dairy Names)
   const [dairyCenters, setDairyCenters] = useState(() => {
+    const LEGACY_DEFAULT_NAMES = new Set([
+      'Amul Chilling Center (अमूल संकलन केंद्र)',
+      'Saras Dairy Plant (सरस डेयरी)',
+      'Mother Dairy (मदर डेयरी)'
+    ]);
+    const DEFAULT_CENTERS = [
+      { id: 'DC-001', name: 'HARIHAR DAIRY' },
+      { id: 'DC-002', name: 'JOSHI DAIRY' }
+    ];
     const saved = localStorage.getItem('dairy_centers_list');
     if (saved !== null) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          if (localStorage.getItem('dairy_centers_cleaned_v1') !== '1') {
+            const cleaned = parsed.filter(d => d?.name && !LEGACY_DEFAULT_NAMES.has(d.name.trim()));
+            localStorage.setItem('dairy_centers_cleaned_v1', '1');
+            if (cleaned.length > 0) {
+              return cleaned;
+            }
+            return DEFAULT_CENTERS;
+          }
+          return parsed;
+        }
       } catch (e) {}
     }
-    return [
-      { id: 'DC-001', name: 'HARIHAR DAIRY' },
-      { id: 'DC-002', name: 'Amul Chilling Center (अमूल संकलन केंद्र)' },
-      { id: 'DC-003', name: 'Saras Dairy Plant (सरस डेयरी)' },
-      { id: 'DC-004', name: 'Mother Dairy (मदर डेयरी)' }
-    ];
+    localStorage.setItem('dairy_centers_cleaned_v1', '1');
+    return DEFAULT_CENTERS;
   });
 
   // ⭐ 3. Rate Master Config (Only FAT & FAT+SNF Pricing Matrix)
@@ -750,7 +765,27 @@ export const AppProvider = ({ children }) => {
         safeSetItem('dairy_customer_sales', finalSales);
       }
       if (Array.isArray(finalMilkEntries)) setMilkEntries(finalMilkEntries);
-      if (Array.isArray(finalDairySales)) setDairySales(finalDairySales);
+      if (Array.isArray(finalDairySales)) {
+        setDairySales(finalDairySales);
+        // Sync active dairy names from Supabase dairy_sales across devices
+        const recentPlantNames = Array.from(
+          new Set(
+            finalDairySales
+              .filter(s => s?.dairyName && (!s.date || s.date >= '2026-02-01'))
+              .map(s => s.dairyName.trim())
+              .filter(Boolean)
+          )
+        );
+        if (recentPlantNames.length > 0) {
+          setDairyCenters(prev => {
+            const existingLower = new Set((prev || []).map(d => (d.name || '').trim().toLowerCase()));
+            const additions = recentPlantNames
+              .filter(name => !existingLower.has(name.toLowerCase()))
+              .map((name, idx) => ({ id: `DC-SYNC-${idx}-${name.slice(0, 6)}`, name }));
+            return additions.length > 0 ? [...prev, ...additions] : prev;
+          });
+        }
+      }
       if (finalRateMaster) setRateMasterConfig(finalRateMaster);
       if (Array.isArray(finalExpenses)) setExpenses(finalExpenses);
       if (Array.isArray(finalFeedStock)) setFeedStock(finalFeedStock);
@@ -1444,7 +1479,7 @@ export const AppProvider = ({ children }) => {
       rate: Number(calculatedRate),
       totalAmount,
       slipNo: saleData.slipNo || `SLIP-${Date.now().toString().slice(-4)}`,
-      dairyName: saleData.dairyName || 'Amul / Saras Chilling Plant',
+      dairyName: saleData.dairyName || 'HARIHAR DAIRY',
       status: saleData.status || 'completed'
     };
 
