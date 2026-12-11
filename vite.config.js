@@ -588,6 +588,40 @@ const databaseStoragePlugin = () => ({
         return;
       }
 
+      // Local Netlify Function emulator for /.netlify/functions/ai-dairy during Vite dev
+      if (req.url === '/.netlify/functions/ai-dairy') {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-dairy-user-role, x-dairy-user-id');
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', async () => {
+          try {
+            const { handler } = await import('./netlify/functions/ai-dairy.js');
+            const fnRes = await handler({
+              httpMethod: req.method,
+              headers: req.headers,
+              body
+            });
+            res.statusCode = fnRes.statusCode || 200;
+            if (fnRes.headers) {
+              Object.entries(fnRes.headers).forEach(([k, v]) => res.setHeader(k, v));
+            }
+            res.end(fnRes.body || '');
+          } catch (err) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ success: false, error: err.message || 'Local AI function error' }));
+          }
+        });
+        return;
+      }
+
       next();
     });
   }

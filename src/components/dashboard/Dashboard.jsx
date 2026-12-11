@@ -993,6 +993,16 @@ export const Dashboard = ({ onNavigate, onOpenQuickEntry, onOpenFarmSettings }) 
         </div>
 
         <div className="flex items-center gap-2.5 self-end sm:self-auto flex-wrap">
+          {/* AI Tools Shortcut Button */}
+          <button
+            onClick={() => onNavigate && onNavigate('ai-tools')}
+            className="px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 cursor-pointer bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white border border-violet-400/40 shadow-md active:scale-95"
+            title="AI Dairy Manager Tools खोलें"
+          >
+            <Sparkles size={13} className="text-amber-300" />
+            <span>AI Tools</span>
+          </button>
+
           {/* Theme Toggle Button */}
           <button
             onClick={toggleTheme}

@@ -24,6 +24,7 @@ import { HealthManagement } from './components/health/HealthManagement';
 import { BreedingTracker } from './components/health/BreedingTracker';
 import { ProfitLoss } from './components/accounts/ProfitLoss';
 import { ReportsHub } from './components/reports/ReportsHub';
+import { AIToolsHub } from './components/ai/AIToolsHub';
 import { WorkerMobileView } from './components/worker/WorkerMobileView';
 import { LoginPage } from './components/auth/LoginPage';
 
@@ -210,6 +211,8 @@ function AppContent() {
         return <ProfitLoss />;
       case 'reports':
         return <ReportsHub />;
+      case 'ai-tools':
+        return <AIToolsHub />;
       case 'worker':
         return <WorkerMobileView />;
       default:

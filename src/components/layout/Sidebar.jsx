@@ -20,7 +20,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
-  X
+  X,
+  Sparkles
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth, ROLES } from '../../context/AuthContext';
@@ -45,6 +46,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isOpen, onClose, onToggle, on
     { id: 'breeding', label: 'BREEDING & CALVING', icon: CalendarHeart, badge: null },
     { id: 'accounts', label: 'ACCOUNTS & P&L', icon: LineChart, badge: null, adminOnly: true },
     { id: 'reports', label: 'REPORTS & EXPORT', icon: FileSpreadsheet, badge: null },
+    { id: 'ai-tools', label: 'AI TOOLS', icon: Sparkles, badge: 'AI', badgeColor: 'bg-violet-600' },
     { id: 'worker', label: 'WORKER MOBILE VIEW', icon: Smartphone, highlight: true }
   ];
 
