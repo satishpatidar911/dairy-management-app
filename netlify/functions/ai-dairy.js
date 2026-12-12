@@ -80,8 +80,10 @@ function buildSystemInstruction(tool, language = 'hi-en') {
 }
 
 async function callGemini({ apiKey, model, systemInstruction, userPrompt, history = [] }) {
-  const targetModel = model || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const configuredModel = model || process.env.GEMINI_MODEL;
+  const candidateModels = configuredModel
+    ? [configuredModel]
+    : ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
 
   const contents = [];
   if (Array.isArray(history)) {
@@ -98,29 +100,41 @@ async function callGemini({ apiKey, model, systemInstruction, userPrompt, histor
     parts: [{ text: userPrompt }]
   });
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 1200
+  let lastError = null;
+  for (const targetModel of candidateModels) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 1200
+        }
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `Gemini API error (${res.status})`;
+      lastError = new Error(msg);
+      const isModelUnavailable = res.status === 404 || /no longer available|not found|not supported/i.test(msg);
+      if (!configuredModel && isModelUnavailable) {
+        continue;
       }
-    })
-  });
+      throw lastError;
+    }
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error?.message || `Gemini API error (${res.status})`);
+    const reply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).filter(Boolean).join('\n') || '';
+    if (!reply) {
+      throw new Error('Empty response received from Gemini AI service');
+    }
+    return { reply, provider: 'gemini', model: targetModel };
   }
 
-  const reply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).filter(Boolean).join('\n') || '';
-  if (!reply) {
-    throw new Error('Empty response received from Gemini AI service');
-  }
-  return { reply, provider: 'gemini', model: targetModel };
+  throw lastError || new Error('No compatible Gemini model available');
 }
 
 async function callOpenAI({ apiKey, model, systemInstruction, userPrompt, history = [] }) {

@@ -57,7 +57,7 @@ The **AI Tools** module integrates directly into the existing React + Vite + Sup
 1. Open **Netlify Dashboard → Site Configuration → Environment Variables**.
 2. Add **one** of the following AI API keys (recommended: Gemini):
    - `GEMINI_API_KEY` = your Google Gemini API key
-   - *(Optional)* `GEMINI_MODEL` = `gemini-2.5-flash` (default)
+   - *(Optional)* `GEMINI_MODEL` = `gemini-3.5-flash-lite` (default)
    - *Or* `OPENAI_API_KEY` = your OpenAI API key (and optional `AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-4o-mini`)
 3. *(Optional when login enforcement is enabled)*:
    - `SUPABASE_URL` = your Supabase project URL
