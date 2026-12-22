@@ -99,12 +99,40 @@ function AppContent() {
   const { currentUser, isAuthenticated } = useAuth();
   const { isDbLoaded, reloadFromDatabase, isDark, toggleTheme, syncToast, setSyncToast } = useApp();
 
-  // If user is not logged in, render high-tech LoginPage immediately
+  // All React hooks MUST be declared before any conditional returns (fixes login transition crash!)
+  const [activeTab, setActiveTab] = useState(() => {
+    return currentUser?.role === ROLES.WORKER ? 'worker' : 'dashboard';
+  });
+  const [analysisCustomerId, setAnalysisCustomerId] = useState(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('dairy_sidebar_open');
+      if (saved !== null) {
+        return saved === 'true';
+      }
+      return window.innerWidth >= 1024;
+    }
+    return true;
+  });
+  const [isNotificationOpen, setIsNotificationOpen] = useState(false);
+  const [isQuickEntryOpen, setIsQuickEntryOpen] = useState(false);
+  const [isFarmSettingsOpen, setIsFarmSettingsOpen] = useState(false);
+
+  // Auto-switch to worker view if worker role is activated
+  React.useEffect(() => {
+    if (currentUser?.role === ROLES.WORKER && activeTab === 'dashboard') {
+      setActiveTab('worker');
+    } else if (currentUser?.role && currentUser.role !== ROLES.WORKER && activeTab === 'worker') {
+      setActiveTab('dashboard');
+    }
+  }, [currentUser?.role]);
+
+  // If user is not logged in, render LoginPage immediately
   if (!isAuthenticated) {
     return <LoginPage />;
   }
 
-  // 🛡️ Smooth Zero-Flicker Loader: Waits for Supabase data to load in ONE clean atomic pass
+  // Smooth Zero-Flicker Loader: Waits for Supabase data to load in ONE clean atomic pass
   if (!isDbLoaded) {
     return (
       <div className={`min-h-screen flex flex-col items-center justify-center transition-colors ${isDark ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-800'}`}>
@@ -124,25 +152,6 @@ function AppContent() {
     );
   }
 
-  const [activeTab, setActiveTab] = useState(() => {
-    return currentUser.role === ROLES.WORKER ? 'worker' : 'dashboard';
-  });
-
-  const [analysisCustomerId, setAnalysisCustomerId] = useState(null);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('dairy_sidebar_open');
-      if (saved !== null) {
-        return saved === 'true';
-      }
-      return window.innerWidth >= 1024;
-    }
-    return true;
-  });
-  const [isNotificationOpen, setIsNotificationOpen] = useState(false);
-  const [isQuickEntryOpen, setIsQuickEntryOpen] = useState(false);
-  const [isFarmSettingsOpen, setIsFarmSettingsOpen] = useState(false);
-
   const handleToggleSidebar = () => {
     setIsSidebarOpen(prev => {
       const next = !prev;
@@ -159,13 +168,6 @@ function AppContent() {
       localStorage.setItem('dairy_sidebar_open', 'false');
     } catch (e) {}
   };
-
-  // Auto-switch to worker view if worker role is activated
-  React.useEffect(() => {
-    if (currentUser.role === ROLES.WORKER && activeTab === 'dashboard') {
-      setActiveTab('worker');
-    }
-  }, [currentUser.role]);
 
   const handleOpenCustomerAnalysis = (custId) => {
     setAnalysisCustomerId(custId);

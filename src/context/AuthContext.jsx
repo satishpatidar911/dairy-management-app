@@ -37,10 +37,9 @@ const DEFAULT_ACCOUNTS = {
   }
 };
 
-// Software Development & Update Mode:
-// Set to 'false' to put login on pending/hold so the app opens directly without having to login on every refresh/update.
-// Set to 'true' once software updates are fully completed to activate the secure 2FA login system.
-export const IS_LOGIN_ENABLED = false;
+// Software Login Enforcement:
+// Activated ('true') so users must sign in via LoginPage before accessing the software.
+export const IS_LOGIN_ENABLED = true;
 
 export const AuthProvider = ({ children }) => {
   // Authentication status - defaults to true (bypassing login) while IS_LOGIN_ENABLED is false
