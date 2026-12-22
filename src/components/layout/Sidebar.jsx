@@ -43,7 +43,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isOpen, onClose, onToggle, on
     { id: 'expenses', label: 'EXPENSE TRACKER', icon: Receipt, badge: `₹${stats.todayExpensesTotal}` },
     { id: 'feed', label: 'FEED & INVENTORY', icon: Wheat, badge: null },
     { id: 'health', label: 'HEALTH & VACCINE', icon: HeartPulse, badge: alerts.length > 0 ? alerts.length : null, badgeColor: 'bg-rose-500' },
-    { id: 'breeding', label: 'BREEDING & CALVING', icon: CalendarHeart, badge: null },
+    { id: 'breeding', label: 'BREEDING & CALVING', icon: CalendarHeart, badge: alerts.filter(a => a.module === 'breeding').length > 0 ? alerts.filter(a => a.module === 'breeding').length : null, badgeColor: 'bg-amber-600' },
     { id: 'accounts', label: 'ACCOUNTS & P&L', icon: LineChart, badge: null, adminOnly: true },
     { id: 'reports', label: 'REPORTS & EXPORT', icon: FileSpreadsheet, badge: null },
     { id: 'ai-tools', label: 'AI TOOLS', icon: Sparkles, badge: 'AI', badgeColor: 'bg-violet-600' },

@@ -1,4 +1,18 @@
 import { supabase } from '../utils/supabase.js';
+import {
+  normalizeBreedingRecord,
+  encodeTechnicianWithMeta,
+  toDbStatus
+} from '../utils/aiHistoryUtils.js';
+
+// Runtime cache indicating whether extended AI history columns exist in Supabase
+let breedingExtendedColumnsSupported = null;
+
+// Shared parser used by both dbService.loadAll() and AppContext cloud merge
+export function parseBreedingRow(b) {
+  if (!b) return null;
+  return normalizeBreedingRecord(b);
+}
 
 // Helper to convert snake_case to camelCase
 const snakeToCamel = (obj) => {
@@ -461,31 +475,7 @@ export const dbService = {
         feedStock: Array.isArray(feedRes) && feedRes.length > 0 ? snakeToCamel(feedRes) : null,
         healthRecords: Array.isArray(healthRes) ? snakeToCamel(healthRes) : [],
         vaccinations: Array.isArray(vacRes) ? snakeToCamel(vacRes) : [],
-        breedingRecords: Array.isArray(brdRes) ? brdRes.map(b => {
-          let tech = b.technician || '';
-          let notes = '';
-          const noteMatch = tech.match(/\((.*?)\)$/);
-          if (noteMatch) {
-            notes = noteMatch[1];
-            tech = tech.replace(/\s*\(.*?\)$/, '').trim();
-          }
-
-          return {
-            id: b.id,
-            animalId: b.animal_id,
-            animalName: b.animal_name,
-            aiDate: b.ai_date,
-            bullStrawTag: b.bull_id || '',
-            bullId: b.bull_id || '',
-            technicianName: tech,
-            technician: tech,
-            expectedCalvingDate: b.expected_calving_date,
-            status: b.status || 'inseminated',
-            isPregnant: b.status === 'pregnant' || b.status === 'inseminated',
-            notes: notes,
-            createdAt: b.created_at
-          };
-        }) : [],
+        breedingRecords: Array.isArray(brdRes) ? brdRes.map(parseBreedingRow).filter(Boolean) : [],
       };
 
       // Fallback: If Supabase returned 0 customers and sales (e.g. quota exceeded or offline), fall back to initial_db snapshot
@@ -887,33 +877,98 @@ export const dbService = {
     } catch (e) {}
   },
 
-  // 14. Breeding Records
+  // 14. Breeding Records & Advanced AI History
+  async detectExtendedBreedingColumns() {
+    if (breedingExtendedColumnsSupported !== null) {
+      return breedingExtendedColumnsSupported;
+    }
+    try {
+      const { error } = await supabase
+        .from('breeding_records')
+        .select('attempt_number, semen_company, failure_reason')
+        .limit(1);
+      breedingExtendedColumnsSupported = !error;
+    } catch {
+      breedingExtendedColumnsSupported = false;
+    }
+    return breedingExtendedColumnsSupported;
+  },
+
   async saveBreedingRecord(brd) {
     try {
-      let tech = brd.technicianName || brd.technician || null;
-      if (brd.notes && String(brd.notes).trim()) {
-        const noteText = String(brd.notes).trim();
-        tech = tech ? `${tech} (${noteText})` : noteText;
-      }
+      const normalized = normalizeBreedingRecord(brd);
+      if (!normalized) return { success: false, error: 'Invalid record' };
 
-      const payload = {
-        id: brd.id || `BRD-${Date.now().toString().slice(-4)}`,
-        animal_id: brd.animalId || brd.animal_id,
-        animal_name: brd.animalName || brd.animal_name || null,
-        ai_date: brd.aiDate || brd.ai_date || brd.breedingDate || brd.date || new Date().toISOString().split('T')[0],
-        bull_id: brd.bullStrawTag || brd.bullId || brd.bull_id || null,
-        technician: tech,
-        expected_calving_date: brd.expectedCalvingDate || brd.expected_calving_date || null,
-        status: brd.status || 'inseminated'
+      const recordId = normalized.id || `BRD-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+      const bullVal = normalized.bullName || normalized.bullStrawTag || normalized.bullId || null;
+      const techEncoded = encodeTechnicianWithMeta(
+        normalized.technicianName || normalized.technician || '',
+        normalized.notes || normalized.remarks || '',
+        {
+          attemptNumber: normalized.attemptNumber,
+          semenCompany: normalized.semenCompany,
+          bullName: bullVal,
+          semenBatchNumber: normalized.semenBatchNumber,
+          aiCost: normalized.aiCost,
+          pregnancyCheckDate: normalized.pregnancyCheckDate,
+          failureReason: normalized.failureReason,
+          nextAiDate: normalized.nextAiDate,
+          previousAiId: normalized.previousAiId,
+          daysSincePreviousAi: normalized.daysSincePreviousAi,
+          updatedAt: normalized.updatedAt || new Date().toISOString()
+        }
+      );
+
+      // Base payload compatible with the existing 9-column Supabase table
+      const basePayload = {
+        id: recordId,
+        animal_id: normalized.animalId,
+        animal_name: normalized.animalName || null,
+        ai_date: normalized.aiDate || new Date().toISOString().split('T')[0],
+        bull_id: bullVal,
+        technician: techEncoded,
+        expected_calving_date: normalized.expectedCalvingDate || null,
+        status: toDbStatus(normalized.status || normalized.aiResult || 'inseminated')
       };
 
-      const { error } = await supabase.from('breeding_records').upsert(payload);
+      const hasExtended = await this.detectExtendedBreedingColumns();
+      if (hasExtended) {
+        const extendedPayload = {
+          ...basePayload,
+          technician: normalized.technicianName || normalized.technician || null,
+          attempt_number: normalized.attemptNumber || 1,
+          semen_company: normalized.semenCompany || null,
+          bull_name: bullVal,
+          semen_batch_no: normalized.semenBatchNumber || null,
+          ai_cost: Number(normalized.aiCost || 0),
+          pregnancy_check_date: normalized.pregnancyCheckDate || null,
+          failure_reason: normalized.failureReason || null,
+          next_ai_date: normalized.nextAiDate || null,
+          remarks: normalized.notes || normalized.remarks || null,
+          previous_ai_id: normalized.previousAiId || null,
+          days_since_previous_ai:
+            normalized.daysSincePreviousAi !== null && normalized.daysSincePreviousAi !== undefined
+              ? Number(normalized.daysSincePreviousAi)
+              : null,
+          updated_at: new Date().toISOString()
+        };
+
+        const { error: extError } = await supabase.from('breeding_records').upsert(extendedPayload);
+        if (!extError) {
+          console.log('✓ AI History record saved to extended Supabase columns:', recordId);
+          return { success: true, id: recordId, mode: 'extended' };
+        }
+        // Fallback gracefully if schema changed
+        breedingExtendedColumnsSupported = false;
+      }
+
+      const { error } = await supabase.from('breeding_records').upsert(basePayload);
       if (error) {
         console.error('Supabase saveBreedingRecord error:', error);
         return { success: false, error };
       }
-      console.log('✓ Breeding record saved to Supabase:', payload.id);
-      return { success: true, id: payload.id };
+      console.log('✓ AI History record saved to Supabase:', recordId);
+      return { success: true, id: recordId, mode: 'compat' };
     } catch (e) {
       console.error('Supabase saveBreedingRecord exception:', e);
       return { success: false, error: e };

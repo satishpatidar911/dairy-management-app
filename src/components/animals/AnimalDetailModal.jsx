@@ -24,6 +24,12 @@ import {
 } from 'recharts';
 import { useLanguage } from '../../context/LanguageContext';
 import { useApp } from '../../context/AppContext';
+import {
+  enrichBreedingRecords,
+  formatDateDMY,
+  getStatusDisplay,
+  getCanonicalAnimalKey
+} from '../../utils/aiHistoryUtils';
 
 export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAddCalf = null }) => {
   const { t } = useLanguage();
@@ -107,7 +113,10 @@ export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAd
   // Filter logs for this animal
   const animalMilkLogs = milkEntries.filter(m => m.animalId === animal.tagNo || m.animalName === animal.name);
   const animalHealthLogs = healthRecords.filter(h => h.animalId === animal.tagNo || h.animalName?.includes(animal.name));
-  const animalBreedingLogs = breedingRecords.filter(b => b.animalId === animal.tagNo || b.animalId === animal.tag_no || b.animalName === animal.name || b.animalName?.includes(animal.name));
+  const animalKey = getCanonicalAnimalKey({ animalId: animal.tagNo || animal.tag_no || animal.id, animalName: animal.name }, animals);
+  const animalBreedingLogs = enrichBreedingRecords(breedingRecords, animals)
+    .filter(b => b.animalKey === animalKey)
+    .sort((a, b) => (a.attemptNumber || 0) - (b.attemptNumber || 0));
 
   // Milk Chart data
   const chartData = animalMilkLogs.slice(0, 7).reverse().map((entry, idx) => ({
@@ -554,34 +563,71 @@ export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAd
             </div>
           )}
 
-          {/* TAB 4: BREEDING & CALVING */}
+          {/* TAB 4: BREEDING & CALVING (Advanced AI History Timeline) */}
           {activeTab === 'breeding' && (
             <div className="space-y-3">
               {animalBreedingLogs.length === 0 ? (
                 <div className="text-center py-8 text-slate-400 text-xs">
-                  <Calendar className="w-8 h-8 mx-auto text-purple-400 mb-2" />
+                  <Calendar className="w-8 h-8 mx-auto text-emerald-400 mb-2" />
                   <p>No active AI or breeding record found (कोई सक्रिय AI या गर्भाधान रिकॉर्ड नहीं है).</p>
                 </div>
               ) : (
-                animalBreedingLogs.map((brd, idx) => (
-                  <div key={idx} className="p-3.5 bg-purple-50/70 rounded-xl border border-purple-200 text-xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-purple-900">
-                        {brd.isPregnant ? '🤰 Confirmed Pregnant (गर्भावस्था पुष्ट)' : 'AI / Insemination (गर्भाधान)'}
-                      </span>
-                      <span className="text-purple-700 text-[11px] font-semibold">{brd.status}</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700">
-                      <div><strong>AI Date (AI तारीख):</strong> {brd.aiDate}</div>
-                      <div><strong>Semen Straw Tag (सीमन स्ट्रॉ):</strong> {brd.bullStrawTag || brd.bullId || 'N/A'}</div>
-                      <div className="col-span-2">
-                        <strong>Expected Calving (संभावित प्रसव तारीख):</strong>{' '}
-                        <span className="font-bold text-purple-800">{brd.expectedCalvingDate}</span>
-                      </div>
-                    </div>
-                    {brd.notes && <p className="text-[11px] text-purple-800 italic">{brd.notes}</p>}
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+                    <span className="font-bold text-emerald-900 dark:text-emerald-200">
+                      📋 कुल AI प्रयास: <strong>{animalBreedingLogs.length}</strong>
+                    </span>
+                    <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                      कुल AI खर्च: ₹{animalBreedingLogs.reduce((sum, b) => sum + (Number(b.aiCost) || 0), 0).toLocaleString('en-IN')}
+                    </span>
                   </div>
-                ))
+
+                  {animalBreedingLogs.map((brd, idx) => {
+                    const st = getStatusDisplay(brd.aiResult);
+                    return (
+                      <div key={brd.id || idx} className="p-3.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-black text-slate-900 dark:text-white">
+                            {brd.attemptLabel} – {formatDateDMY(brd.aiDate)}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                            brd.aiResult === 'pregnant'
+                              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                              : brd.aiResult === 'failed'
+                              ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                              : brd.aiResult === 'calved'
+                              ? 'bg-teal-500/20 text-teal-700 dark:text-teal-300 border-teal-500/40'
+                              : 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border-sky-500/40'
+                          }`}>
+                            {st.icon} {st.label}
+                          </span>
+                        </div>
+                        {idx > 0 && brd.daysSincePreviousAi !== null && (
+                          <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            पिछली AI के {brd.daysSincePreviousAi} दिन बाद (Repeat AI)
+                          </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+                          <div><strong>Bull / Straw:</strong> {brd.bullName || brd.bullId || 'N/A'}</div>
+                          <div><strong>Doctor:</strong> {brd.technicianName || 'N/A'}</div>
+                          {brd.semenCompany && <div><strong>Company:</strong> {brd.semenCompany}</div>}
+                          {brd.semenBatchNumber && <div><strong>Batch:</strong> {brd.semenBatchNumber}</div>}
+                          <div><strong>AI Cost:</strong> ₹{Number(brd.aiCost || 0).toLocaleString('en-IN')}</div>
+                          <div><strong>Expected Calving:</strong> {brd.expectedCalvingDate ? formatDateDMY(brd.expectedCalvingDate) : '—'}</div>
+                          {brd.pregnancyCheckDate && (
+                            <div className="col-span-2"><strong>Pregnancy Check Date:</strong> {formatDateDMY(brd.pregnancyCheckDate)}</div>
+                          )}
+                        </div>
+                        {brd.failureReason && (
+                          <p className="text-[11px] text-rose-700 dark:text-rose-300 font-bold">
+                            Failure कारण: {brd.failureReason}
+                          </p>
+                        )}
+                        {brd.notes && <p className="text-[11px] text-slate-600 dark:text-slate-400 italic">{brd.notes}</p>}
+                      </div>
+                    );
+                  })}
+                </>
               )}
             </div>
           )}

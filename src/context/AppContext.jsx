@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { dbService } from '../services/dbService';
+import { dbService, parseBreedingRow } from '../services/dbService';
+import {
+  normalizeBreedingRecord,
+  enrichBreedingRecords,
+  buildAnimalAiSummaries,
+  PD_REMINDER_DAYS,
+  PD_OVERDUE_DAYS
+} from '../utils/aiHistoryUtils.js';
 import { supabase } from '../utils/supabase.js';
 import { idbStorage } from '../utils/idbStorage.js';
 
@@ -268,7 +275,13 @@ export const AppProvider = ({ children }) => {
   // Breeding Records
   const [breedingRecords, setBreedingRecords] = useState(() => {
     const saved = localStorage.getItem('dairy_breeding_records');
-    return saved !== null ? JSON.parse(saved) : [];
+    if (saved === null) return [];
+    try {
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed.map(normalizeBreedingRecord).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
   });
 
   // Cattle Sales (पशु बिक्री रिकॉर्ड्स)
@@ -538,36 +551,34 @@ export const AppProvider = ({ children }) => {
         finalVaccinations = Array.from(vacMap.values()).sort((a, b) => new Date(b.nextDueDate || 0) - new Date(a.nextDueDate || 0));
       }
 
-      // Breeding Records: Merge all Supabase breeding records into memory (giving precedence to cloud data)
-      let finalBreedingRecords = activeDb?.breedingRecords || baseDb?.breedingRecords || cloudDb?.breedingRecords || [];
+      // Breeding Records: Merge all Supabase breeding records into memory without losing any history!
+      let finalBreedingRecords = (activeDb?.breedingRecords || baseDb?.breedingRecords || cloudDb?.breedingRecords || [])
+        .map(normalizeBreedingRecord)
+        .filter(Boolean);
       if (Array.isArray(cloudBreedingRes?.data) && cloudBreedingRes.data.length > 0) {
         const brdMap = new Map();
-        finalBreedingRecords.forEach(b => { if (b.id) brdMap.set(b.id, b); });
-        cloudBreedingRes.data.forEach(b => {
-          let tech = b.technician || '';
-          let notes = '';
-          const noteMatch = tech.match(/\((.*?)\)$/);
-          if (noteMatch) {
-            notes = noteMatch[1];
-            tech = tech.replace(/\s*\(.*?\)$/, '').trim();
-          }
-          brdMap.set(b.id, {
-            id: b.id,
-            animalId: b.animal_id,
-            animalName: b.animal_name,
-            aiDate: b.ai_date,
-            bullStrawTag: b.bull_id || '',
-            bullId: b.bull_id || '',
-            technicianName: tech,
-            technician: tech,
-            expectedCalvingDate: b.expected_calving_date,
-            status: b.status || 'inseminated',
-            isPregnant: b.status === 'pregnant' || b.status === 'inseminated',
-            notes: notes,
-            createdAt: b.created_at
+        finalBreedingRecords.forEach(b => { if (b?.id) brdMap.set(b.id, b); });
+        cloudBreedingRes.data.forEach(rawRow => {
+          const parsed = parseBreedingRow(rawRow);
+          if (!parsed || !parsed.id) return;
+          const existingLocal = brdMap.get(parsed.id);
+          // Prefer cloud row, while preserving richer local metadata if cloud row lacked it
+          brdMap.set(parsed.id, {
+            ...(existingLocal || {}),
+            ...parsed,
+            semenCompany: parsed.semenCompany || existingLocal?.semenCompany || '',
+            semenBatchNumber: parsed.semenBatchNumber || existingLocal?.semenBatchNumber || '',
+            aiCost: parsed.aiCost || existingLocal?.aiCost || 0,
+            pregnancyCheckDate: parsed.pregnancyCheckDate || existingLocal?.pregnancyCheckDate || '',
+            failureReason: parsed.failureReason || existingLocal?.failureReason || '',
+            nextAiDate: parsed.nextAiDate || existingLocal?.nextAiDate || '',
+            notes: parsed.notes || existingLocal?.notes || '',
+            remarks: parsed.remarks || existingLocal?.remarks || ''
           });
         });
-        finalBreedingRecords = Array.from(brdMap.values()).sort((a, b) => new Date(b.aiDate || b.createdAt || 0) - new Date(a.aiDate || a.createdAt || 0));
+        finalBreedingRecords = Array.from(brdMap.values()).sort(
+          (a, b) => new Date(b.aiDate || b.createdAt || 0) - new Date(a.aiDate || a.createdAt || 0)
+        );
       }
 
       // Reconcile live Supabase deliveries directly into memory arrays
@@ -2381,40 +2392,59 @@ export const AppProvider = ({ children }) => {
     dbService.saveVaccination(newVac);
   };
 
-  // Breeding Actions
+  // Breeding Actions (Immutable History Safe — never overwrites or drops past AI entries)
   const addBreedingRecord = (brd) => {
-    const newBrd = {
+    const nowIso = new Date().toISOString();
+    const uniqueSuffix = `${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+    const newBrd = normalizeBreedingRecord({
       ...brd,
-      id: brd.id || `BRD-${Date.now().toString().slice(-4)}`,
-      status: brd.status || 'inseminated'
-    };
+      id: brd.id || `BRD-${uniqueSuffix}`,
+      status: brd.status || 'inseminated',
+      createdAt: brd.createdAt || nowIso,
+      updatedAt: nowIso
+    });
     setBreedingRecords(prev => {
       const updated = [newBrd, ...prev.filter(r => r.id !== newBrd.id)];
       safeSetItem('dairy_breeding_records', updated);
+      fastPartialSave('breedingRecords', [newBrd], 'prepend');
       return updated;
     });
     dbService.saveBreedingRecord(newBrd);
+    return newBrd;
   };
 
   const updateBreedingRecord = (id, updatedFields) => {
+    let savedRecord = null;
     setBreedingRecords(prev => {
       const updatedList = prev.map(rec => {
         if (rec.id === id) {
-          const updated = { ...rec, ...updatedFields };
-          dbService.saveBreedingRecord(updated);
-          return updated;
+          // Preserve immutable identity fields: id, animalId, createdAt
+          const merged = normalizeBreedingRecord({
+            ...rec,
+            ...updatedFields,
+            id: rec.id,
+            animalId: rec.animalId,
+            createdAt: rec.createdAt,
+            updatedAt: new Date().toISOString()
+          });
+          savedRecord = merged;
+          dbService.saveBreedingRecord(merged);
+          return merged;
         }
         return rec;
       });
       safeSetItem('dairy_breeding_records', updatedList);
+      fastPartialSave('breedingRecords', updatedList, 'replace');
       return updatedList;
     });
+    return savedRecord;
   };
 
   const deleteBreedingRecord = (id) => {
     setBreedingRecords(prev => {
       const updated = prev.filter(rec => rec.id !== id);
       safeSetItem('dairy_breeding_records', updated);
+      fastPartialSave('breedingRecords', updated, 'replace');
       return updated;
     });
     dbService.deleteBreedingRecord(id);
@@ -2639,53 +2669,58 @@ export const AppProvider = ({ children }) => {
       });
     });
 
-    // 3. Imminent Calving alerts (< 20 days)
-    breedingRecords.filter(b => b.isPregnant && b.expectedCalvingDate).forEach(b => {
-      const calvingDate = new Date(b.expectedCalvingDate);
-      const diffDays = Math.ceil((calvingDate - new Date()) / (1000 * 60 * 60 * 24));
-      if (diffDays <= 20 && diffDays >= 0) {
-        list.push({
-          id: `alert-calving-${b.id}`,
-          type: 'breeding',
-          severity: 'medium',
-          title: `Calving Due Soon (प्रसव निकट): ${b.animalName}`,
-          message: `Expected calving in ${diffDays} days (${b.expectedCalvingDate}). Move to clean calving stall.`,
-          module: 'breeding',
-          date: todayStr
-        });
-      }
-    });
+    // 3. Breeding & AI Automation Alerts (30-Day PD Reminder, Repeat AI Due, Imminent Calving)
+    const enrichedAi = enrichBreedingRecords(breedingRecords || [], animals || [], todayStr);
+    const animalAiSums = buildAnimalAiSummaries(enrichedAi, animals || [], todayStr);
 
-    // 3b. 60-Day Pregnancy Diagnosis (PD / गर्भ जाँच) alerts (AI हुए 60 दिन या अधिक)
-    (breedingRecords || [])
-      .filter(b => {
-        const isPendingCheck = b.status === 'inseminated' || (!b.status && !b.isPregnant);
-        return isPendingCheck && b.status !== 'pregnant' && b.status !== 'failed' && b.status !== 'calved' && b.aiDate;
-      })
+    // 3a. Imminent Calving alerts (< 20 days) — ONLY confirmed pregnant!
+    enrichedAi
+      .filter(b => b.aiResult === 'pregnant' && b.expectedCalvingDate && b.calvDaysRemaining !== null)
       .forEach(b => {
-        const parts = String(b.aiDate).trim().split('-');
-        if (parts.length !== 3) return;
-        const aiDateObj = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-        if (isNaN(aiDateObj.getTime())) return;
-        
-        const now = new Date();
-        now.setHours(0, 0, 0, 0);
-        aiDateObj.setHours(0, 0, 0, 0);
-        const daysPassed = Math.max(0, Math.floor((now.getTime() - aiDateObj.getTime()) / (1000 * 60 * 60 * 24)));
-
-        if (daysPassed >= 60) {
-          const isOverdue = daysPassed >= 90;
+        if (b.calvDaysRemaining <= 20 && b.calvDaysRemaining >= 0) {
           list.push({
-            id: `alert-pd-${b.id}`,
-            type: isOverdue ? 'danger' : 'warning',
-            severity: isOverdue ? 'high' : 'medium',
-            title: `गर्भ जाँच आवश्यक (${daysPassed} दिन): ${b.animalName || b.animalId}`,
-            message: `${b.animalName || b.animalId} का गर्भाधान (AI) हुए ${daysPassed} दिन बीत चुके हैं (AI तारीख: ${b.aiDate})। डॉक्टर से गर्भ जाँच (Pregnancy Diagnosis) करवाएं और स्थिति दर्ज करें।`,
+            id: `alert-calving-${b.id}`,
+            type: 'breeding',
+            severity: 'medium',
+            title: `Calving Due Soon (प्रसव निकट): ${b.animalName}`,
+            message: `Expected calving in ${b.calvDaysRemaining} days (${b.expectedCalvingDate}). Move to clean calving stall.`,
             module: 'breeding',
-            recordId: b.id,
             date: todayStr
           });
         }
+      });
+
+    // 3b. 30-Day Pregnancy Check (PD / गर्भ जाँच) alerts (escalated to danger at 60+ days)
+    enrichedAi
+      .filter(b => b.isPdDue)
+      .forEach(b => {
+        const isOverdue = b.daysSinceAi >= PD_OVERDUE_DAYS;
+        list.push({
+          id: `alert-pd-${b.id}`,
+          type: isOverdue ? 'danger' : 'warning',
+          severity: isOverdue ? 'high' : 'medium',
+          title: `गर्भ जाँच आवश्यक (${b.daysSinceAi} दिन): ${b.animalName || b.animalId}`,
+          message: `${b.animalName || b.animalId} (${b.attemptLabel}) का AI हुए ${b.daysSinceAi} दिन हो गए (${PD_REMINDER_DAYS}+ दिन पूर्ण)। कृपया Pregnancy Check करके परिणाम दर्ज करें।`,
+          module: 'breeding',
+          recordId: b.id,
+          date: todayStr
+        });
+      });
+
+    // 3c. Repeat AI Due alerts (when animal's latest AI attempt failed)
+    animalAiSums
+      .filter(s => s.repeatAiDue)
+      .forEach(s => {
+        list.push({
+          id: `alert-repeat-ai-${s.animalKey}`,
+          type: 'danger',
+          severity: 'high',
+          title: `🔁 Repeat AI आवश्यक: ${s.animalName || s.animalId}`,
+          message: `${s.animalName || s.animalId} की पिछली AI (Attempt #${s.lastAttempt?.attemptNumber || 1}) असफल रही${s.lastAttempt?.failureReason ? ` — कारण: ${s.lastAttempt.failureReason}` : ''}। नई Repeat AI दर्ज करें।`,
+          module: 'breeding',
+          recordId: s.lastAttempt?.id,
+          date: todayStr
+        });
       });
 
     // 4. Google Sheet Sync alert / notification
