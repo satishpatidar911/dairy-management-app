@@ -673,6 +673,7 @@ export const AnimalFormModal = ({ isOpen, onClose, animal = null, preselectedMot
                 <option value="sick">🩺 Sick / Treatment (बीमार)</option>
                 <option value="kedi">🐃 केडी / पाडी / बछिया (Kedi - मादा)</option>
                 <option value="keda">🐂 केड़ा / पाड़ा / बछड़ा (Keda - नर)</option>
+                <option value="sold">🏷️ Sold (बिका हुआ)</option>
               </select>
             </div>
 

@@ -831,8 +831,27 @@ export const Dashboard = ({ onNavigate, onOpenQuickEntry, onOpenFarmSettings }) 
 
   const periodAnimalSaleCount = filteredCattleSales.length;
 
+  const allTimeAnimalSales = useMemo(() => {
+    return (cattleSales || []).reduce((sum, a) => sum + Number(a.salePrice || a.paidAmount || 0), 0);
+  }, [cattleSales]);
+
+  const allTimeAnimalSaleCount = (cattleSales || []).length;
+
+  const soldAnimalsList = useMemo(() => {
+    return (animals || []).filter(a => String(a.status || "").toLowerCase() === "sold");
+  }, [animals]);
+
+  const unrecordedSoldCount = useMemo(() => {
+    return soldAnimalsList.filter(a =>
+      !(cattleSales || []).some(s =>
+        (s.animalId && s.animalId === a.id) ||
+        (s.tagNo && a.tagNo && s.tagNo.toLowerCase().trim() === a.tagNo.toLowerCase().trim())
+      )
+    ).length;
+  }, [soldAnimalsList, cattleSales]);
+
   const herdCounts = useMemo(() => {
-    const active = animals.filter(a => a.status !== "sold");
+    const active = animals.filter(a => String(a.status || "").toLowerCase() !== "sold");
     const cow = active.filter(a => a.type === "cow").length;
     const buffalo = active.filter(a => a.type === "buffalo").length;
     const keda = active.filter(a => a.type === "keda" || a.status === "keda").length;
@@ -1521,7 +1540,22 @@ export const Dashboard = ({ onNavigate, onOpenQuickEntry, onOpenFarmSettings }) 
               icon={ArrowUpCircle}
               label="🐄 Animal Sale"
               value={fmt(periodAnimalSales)}
-              sub={`${periodAnimalSaleCount} पशु बिक्री राजस्व`}
+              sub={
+                periodAnimalSaleCount > 0
+                  ? `${periodAnimalSaleCount} पशु बिक्री राजस्व (${activeRange.label})`
+                  : soldAnimalsList.length > 0
+                    ? `${activeRange.label} में 0 बिक्री · कुल बिके: ${soldAnimalsList.length} पशु`
+                    : `0 पशु बिक्री राजस्व`
+              }
+              trail={
+                (periodAnimalSaleCount === 0 && allTimeAnimalSaleCount > 0) || unrecordedSoldCount > 0 ? (
+                  <span className={`text-[11px] font-bold ${isDark ? "text-amber-200" : "text-amber-950"}`}>
+                    {allTimeAnimalSaleCount > 0 ? `कुल दर्ज: ${fmt(allTimeAnimalSales)} (${allTimeAnimalSaleCount})` : ""}
+                    {allTimeAnimalSaleCount > 0 && unrecordedSoldCount > 0 ? " · " : ""}
+                    {unrecordedSoldCount > 0 ? `⚠️ ${unrecordedSoldCount} बिके पशुओं का मूल्य बाकी` : ""}
+                  </span>
+                ) : null
+              }
               tone="accent"
               isDark={isDark}
               onClick={() => onNavigate && onNavigate('animal-sales')}
@@ -1583,7 +1617,15 @@ export const Dashboard = ({ onNavigate, onOpenQuickEntry, onOpenFarmSettings }) 
                 <div className={`flex items-center justify-between p-3.5 rounded-xl border ${
                   isDark ? "bg-slate-800/80 border-slate-700 text-slate-100" : "bg-slate-50 border-slate-200"
                 }`}>
-                  <span className="text-xs font-bold" style={{ color: isDark ? "#E5E7EB" : T.ink }}>कुल बिक्री (Sales)</span>
+                  <div>
+                    <span className="text-xs font-bold block" style={{ color: isDark ? "#E5E7EB" : T.ink }}>कुल बिक्री (Sales)</span>
+                    {(soldAnimalsList.length > 0 || (periodAnimalSaleCount === 0 && allTimeAnimalSaleCount > 0)) && (
+                      <span className="text-[10px] font-semibold" style={{ color: isDark ? "#FCD34D" : T.inkSoft }}>
+                        {soldAnimalsList.length} पशु sold{allTimeAnimalSaleCount > 0 && periodAnimalSaleCount === 0 ? ` · All-Time: ${fmt(allTimeAnimalSales)}` : ""}
+                        {unrecordedSoldCount > 0 ? ` · ${unrecordedSoldCount} बिना मूल्य दर्ज` : ""}
+                      </span>
+                    )}
+                  </div>
                   <span className="font-bold text-sm" style={{ color: isDark ? "#34D399" : T.primary, fontFamily: "'IBM Plex Mono', monospace" }}>{fmt(periodAnimalSales)}</span>
                 </div>
                 <div className="flex items-center justify-between p-3.5 rounded-xl shadow-xs" style={{ background: isDark ? "#064E3B" : T.primaryDark }}>
@@ -2129,7 +2171,7 @@ export const Dashboard = ({ onNavigate, onOpenQuickEntry, onOpenFarmSettings }) 
               { key: "saleDate", label: "Date", render: (v, r) => v || r.purchaseDate || r.dob || todayStr },
               { key: "animalName", label: "पशु नाम" },
               { key: "tagNo", label: "टैग नं.", mono: true },
-              { key: "animalType", label: "प्रकार", render: (v) => v === 'cow' ? '🐄 Cow' : '🐃 Buffalo' },
+              { key: "animalType", label: "प्रकार", render: (v) => v === 'cow' ? '🐄 Cow' : (v === 'keda' ? '🐂 Keda' : (v === 'kedi' ? '🐃 Kedi' : '🐃 Buffalo')) },
               { key: "buyerName", label: "खरीदार", render: (v) => v || 'Farm Asset' },
               { key: "salePrice", label: "बिक्री मूल्य", mono: true, render: (v, r) => fmt(v || r.paidAmount || 0) }
             ]}

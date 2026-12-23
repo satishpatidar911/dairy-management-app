@@ -347,6 +347,8 @@ export const AppProvider = ({ children }) => {
   customersRef.current = customers;
   const animalsRef = useRef(animals);
   animalsRef.current = animals;
+  const cattleSalesRef = useRef(cattleSales);
+  cattleSalesRef.current = cattleSales;
   const isSyncingCloudRef = useRef(false);
 
   // Helper to check if running on local development machine
@@ -375,6 +377,7 @@ export const AppProvider = ({ children }) => {
 
       // 1. Fetch base data (first check client IndexedDB cache, then /api/db or /initial_db.json)
       let baseDb = null;
+      let freshCattleSales = [];
       try {
         const cached = await idbStorage.get('dairy_full_database');
         if (cached && (cached.customerSales?.length > 0 || cached.customers?.length > 0)) {
@@ -388,6 +391,9 @@ export const AppProvider = ({ children }) => {
         if (res.ok) {
           const freshData = await res.json();
           if (freshData) {
+            if (Array.isArray(freshData.cattleSales) && freshData.cattleSales.length > 0) {
+              freshCattleSales = freshData.cattleSales;
+            }
             if (!baseDb || (freshData.customerSales?.length || 0) >= (baseDb.customerSales?.length || 0)) {
               baseDb = freshData;
               idbStorage.set('dairy_full_database', freshData).catch(() => {});
@@ -411,6 +417,7 @@ export const AppProvider = ({ children }) => {
         cloudVacRes,
         cloudExpensesRes,
         cloudAnimalsRes,
+        cloudCattleSalesRes,
         cloudDb
       ] = await Promise.all([
         supabase
@@ -448,6 +455,11 @@ export const AppProvider = ({ children }) => {
           .from('animals')
           .select('*')
           .order('created_at', { ascending: false })
+          .catch(() => ({ data: [] })),
+        supabase
+          .from('cattle_sales')
+          .select('*')
+          .order('sale_date', { ascending: false })
           .catch(() => ({ data: [] })),
         shouldLoadFullCloud ? dbService.loadAll().catch(() => null) : Promise.resolve(null)
       ]);
@@ -580,6 +592,45 @@ export const AppProvider = ({ children }) => {
           (a, b) => new Date(b.aiDate || b.createdAt || 0) - new Date(a.aiDate || a.createdAt || 0)
         );
       }
+
+      // Cattle Sales: merge cloud Supabase cattle_sales with local/cached records (supports both snake_case & camelCase)
+      const normalizeCattleSale = (s) => {
+        if (!s || !s.id) return null;
+        return {
+          id: s.id,
+          animalId: s.animalId || s.animal_id || '',
+          tagNo: s.tagNo || s.tag_no || '',
+          animalName: s.animalName || s.animal_name || 'Animal',
+          animalType: s.animalType || s.animal_type || 'buffalo',
+          breed: s.breed || '',
+          saleDate: s.saleDate || s.sale_date || '',
+          salePrice: Number(s.salePrice ?? s.sale_price ?? 0),
+          paidAmount: Number(s.paidAmount ?? s.paid_amount ?? 0),
+          paymentMode: s.paymentMode || s.payment_mode || 'cash',
+          buyerName: s.buyerName || s.buyer_name || '',
+          buyerPhone: s.buyerPhone || s.buyer_phone || '',
+          buyerAddress: s.buyerAddress || s.buyer_address || '',
+          reason: s.reason || '',
+          notes: s.notes || '',
+          createdAt: s.createdAt || s.created_at || ''
+        };
+      };
+      const csMap = new Map();
+      const seedCattleSales = [
+        ...(Array.isArray(cattleSalesRef.current) ? cattleSalesRef.current : []),
+        ...freshCattleSales,
+        ...(Array.isArray(baseDb?.cattleSales) ? baseDb.cattleSales : []),
+        ...(Array.isArray(cloudDb?.cattleSales) ? cloudDb.cattleSales : []),
+        ...(Array.isArray(activeDb?.cattleSales) ? activeDb.cattleSales : []),
+        ...(Array.isArray(cloudCattleSalesRes?.data) ? cloudCattleSalesRes.data : [])
+      ];
+      seedCattleSales.forEach(raw => {
+        const norm = normalizeCattleSale(raw);
+        if (norm) csMap.set(norm.id, { ...(csMap.get(norm.id) || {}), ...norm });
+      });
+      const finalCattleSales = Array.from(csMap.values()).sort(
+        (a, b) => new Date(b.saleDate || b.createdAt || 0) - new Date(a.saleDate || a.createdAt || 0)
+      );
 
       // Reconcile live Supabase deliveries directly into memory arrays
       const rawRows = [...(recentDeliveriesRes.data || []), ...(topDeliveriesRes.data || [])];
@@ -803,6 +854,10 @@ export const AppProvider = ({ children }) => {
       if (Array.isArray(finalHealthRecords)) setHealthRecords(finalHealthRecords);
       if (Array.isArray(finalVaccinations)) setVaccinations(finalVaccinations);
       if (Array.isArray(finalBreedingRecords)) setBreedingRecords(finalBreedingRecords);
+      if (Array.isArray(finalCattleSales)) {
+        setCattleSales(finalCattleSales);
+        safeSetItem('dairy_cattle_sales', finalCattleSales);
+      }
 
       // Cache full dataset in client-side IndexedDB for instant load on reload / mobile
       idbStorage.set('dairy_full_database', {
@@ -818,6 +873,7 @@ export const AppProvider = ({ children }) => {
         healthRecords: finalHealthRecords,
         vaccinations: finalVaccinations,
         breedingRecords: finalBreedingRecords,
+        cattleSales: finalCattleSales,
         googleSheetsConfig,
         syncedRowKeys
       }).catch(() => {});
@@ -840,6 +896,7 @@ export const AppProvider = ({ children }) => {
             healthRecords: finalHealthRecords,
             vaccinations: finalVaccinations,
             breedingRecords: finalBreedingRecords,
+            cattleSales: finalCattleSales,
             googleSheetsConfig,
             syncedRowKeys
           })
@@ -1370,8 +1427,8 @@ export const AppProvider = ({ children }) => {
     fastPartialSave('cattleSales', [newSale], 'prepend');
     dbService.saveCattleSale(newSale).catch(() => {});
     if (saleData.animalId && !saleData.animalId.startsWith('MANUAL')) {
-      const targetAnimal = animals.find(a => a.id === saleData.animalId || a.tagNo === saleData.tagNo);
-      if (targetAnimal) {
+      const targetAnimal = animalsRef.current.find(a => a.id === saleData.animalId || a.tagNo === saleData.tagNo);
+      if (targetAnimal && String(targetAnimal.status || '').toLowerCase() !== 'sold') {
         dbService.saveAnimal({ ...targetAnimal, status: 'sold' }).catch(() => {});
       }
     }

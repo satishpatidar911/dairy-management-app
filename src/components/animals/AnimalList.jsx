@@ -205,6 +205,8 @@ export const AnimalList = ({ onNavigateSale }) => {
       case 'kedi':
       case 'heifer':
         return <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-teal-600 text-white border border-teal-400 shadow-sm">🐃 केडी (Kedi)</span>;
+      case 'sold':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-600 text-white border border-amber-400 shadow-sm">🏷️ Sold (बिका हुआ)</span>;
       default:
         return <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-800 text-white">{status}</span>;
     }
@@ -378,7 +380,8 @@ export const AnimalList = ({ onNavigateSale }) => {
             { id: 'dry', label: 'Dry (सूखी)' },
             { id: 'sick', label: 'Sick (बीमार)' },
             { id: 'kedi', label: '🐃 केडी (Kedi)' },
-            { id: 'keda', label: '🐂 केड़ा (Keda)' }
+            { id: 'keda', label: '🐂 केड़ा (Keda)' },
+            { id: 'sold', label: '🏷️ Sold (बिका हुआ)' }
           ].map(st => (
             <button
               key={st.id}

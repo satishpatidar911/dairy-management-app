@@ -318,7 +318,8 @@ export const dbService = {
         feedRes,
         healthRes,
         vacRes,
-        brdRes
+        brdRes,
+        cattleSalesRes
       ] = await Promise.all([
         supabase.from('farm_profile').select('*').maybeSingle().then(r => r.data),
         fetchAllSupabaseRows('animals', '*', 'created_at', false),
@@ -335,6 +336,7 @@ export const dbService = {
         fetchAllSupabaseRows('health_records', '*', 'created_at', false),
         fetchAllSupabaseRows('vaccinations', '*', 'created_at', false),
         fetchAllSupabaseRows('breeding_records', '*', 'created_at', false),
+        fetchAllSupabaseRows('cattle_sales', '*', 'sale_date', false),
       ]);
 
       // Process Customers from 'customers' table
@@ -476,6 +478,7 @@ export const dbService = {
         healthRecords: Array.isArray(healthRes) ? snakeToCamel(healthRes) : [],
         vaccinations: Array.isArray(vacRes) ? snakeToCamel(vacRes) : [],
         breedingRecords: Array.isArray(brdRes) ? brdRes.map(parseBreedingRow).filter(Boolean) : [],
+        cattleSales: Array.isArray(cattleSalesRes) ? snakeToCamel(cattleSalesRes) : [],
       };
 
       // Fallback: If Supabase returned 0 customers and sales (e.g. quota exceeded or offline), fall back to initial_db snapshot
@@ -1022,10 +1025,15 @@ export const dbService = {
         notes: sale.notes || null
       };
       const { error } = await supabase.from('cattle_sales').upsert(payload);
-      if (error) console.log('Supabase cattle_sales notice (stored locally):', error.message);
-      else console.log('✓ Cattle Sale directly synced to Supabase');
+      if (error) {
+        console.error('Supabase cattle_sales save failed (stored locally):', error.message);
+        return { success: false, error: error.message };
+      }
+      console.log('✓ Cattle Sale directly synced to Supabase');
+      return { success: true };
     } catch (e) {
       console.warn('saveCattleSale exception (handled gracefully):', e);
+      return { success: false, error: e?.message };
     }
   },
 

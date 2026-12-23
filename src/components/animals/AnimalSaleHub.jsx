@@ -40,8 +40,19 @@ export const AnimalSaleHub = () => {
 
   // Active animals available for sale (exclude already sold)
   const availableAnimals = useMemo(() => {
-    return animals.filter(a => a.status !== 'sold');
+    return animals.filter(a => String(a.status || '').toLowerCase() !== 'sold');
   }, [animals]);
+
+  // Animals marked status='sold' in Cattle Registry that don't yet have a sale record in cattleSales
+  const unrecordedSoldAnimals = useMemo(() => {
+    return animals.filter(a =>
+      String(a.status || '').toLowerCase() === 'sold' &&
+      !cattleSales.some(s =>
+        (s.animalId && s.animalId === a.id) ||
+        (s.tagNo && a.tagNo && s.tagNo.toLowerCase().trim() === a.tagNo.toLowerCase().trim())
+      )
+    );
+  }, [animals, cattleSales]);
 
   // Form state for selling an animal
   const getTodayDate = () => new Date().toISOString().split('T')[0];
@@ -92,6 +103,29 @@ export const AnimalSaleHub = () => {
         breed: animal.breed || ''
       }));
     }
+  };
+
+  const openRecordForSoldAnimal = (animal) => {
+    setFormError('');
+    setFormSuccess('');
+    setSellForm({
+      animalSelectionType: 'existing',
+      animalId: animal.id,
+      tagNo: animal.tagNo || '',
+      animalName: animal.name || '',
+      animalType: animal.type || 'buffalo',
+      breed: animal.breed || '',
+      saleDate: animal.saleDate || getTodayDate(),
+      salePrice: animal.salePrice ? String(animal.salePrice) : '',
+      paidAmount: '',
+      paymentMode: 'cash',
+      buyerName: animal.buyerName || '',
+      buyerPhone: '',
+      buyerAddress: '',
+      reason: 'Farm Management / Profit',
+      notes: animal.notes || ''
+    });
+    setIsSellModalOpen(true);
   };
 
   // Submit Animal Sale
@@ -310,6 +344,46 @@ export const AnimalSaleHub = () => {
         </div>
       </div>
 
+      {/* Unrecorded Sold Animals Alert */}
+      {unrecordedSoldAnimals.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-sm space-y-3">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-black text-amber-950">
+                {unrecordedSoldAnimals.length} पशु 'Sold' हैं, लेकिन उनका बिक्री रिकॉर्ड (मूल्य व खरीदार) दर्ज नहीं है
+              </h3>
+              <p className="text-xs text-amber-800 mt-0.5">
+                नीचे दिए पशुओं पर <strong>"बिक्री मूल्य दर्ज करें"</strong> दबाकर उनकी वास्तविक बिक्री तारीख, कीमत और खरीदार जोड़ें।
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {unrecordedSoldAnimals.map(animal => (
+              <div
+                key={animal.id}
+                className="bg-white border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="font-black text-xs text-slate-900 truncate">{animal.name}</div>
+                  <div className="text-[11px] font-mono text-slate-500 truncate">{animal.tagNo}</div>
+                  {animal.notes && (
+                    <div className="text-[10px] text-amber-700 font-semibold mt-0.5 truncate">नोट: {animal.notes}</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openRecordForSoldAnimal(animal)}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black whitespace-nowrap cursor-pointer shadow-xs"
+                >
+                  + बिक्री मूल्य दर्ज करें
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Filter and Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-card space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -434,9 +508,21 @@ export const AnimalSaleHub = () => {
                       {/* Type & Breed */}
                       <td className="p-3">
                         <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          sale.animalType === 'cow' ? 'bg-amber-100 text-amber-900' : 'bg-indigo-100 text-indigo-900'
+                          sale.animalType === 'cow'
+                            ? 'bg-amber-100 text-amber-900'
+                            : sale.animalType === 'keda'
+                              ? 'bg-blue-100 text-blue-900'
+                              : sale.animalType === 'kedi'
+                                ? 'bg-teal-100 text-teal-900'
+                                : 'bg-indigo-100 text-indigo-900'
                         }`}>
-                          {sale.animalType === 'cow' ? '🐄 Cow (गाय)' : '🐃 Buffalo (भैंस)'}
+                          {sale.animalType === 'cow'
+                            ? '🐄 Cow (गाय)'
+                            : sale.animalType === 'keda'
+                              ? '🐂 केड़ा (Keda)'
+                              : sale.animalType === 'kedi'
+                                ? '🐃 केडी (Kedi)'
+                                : '🐃 Buffalo (भैंस)'}
                         </span>
                         {sale.breed && <span className="block text-[10px] text-slate-400 mt-0.5">{sale.breed}</span>}
                       </td>
@@ -588,13 +674,17 @@ export const AnimalSaleHub = () => {
                 {sellForm.animalSelectionType === 'existing' ? (
                   <>
                     <SearchableSelect
-                      options={availableAnimals.map(a => ({
+                      options={(
+                        sellForm.animalId && !availableAnimals.some(a => a.id === sellForm.animalId)
+                          ? [...animals.filter(a => a.id === sellForm.animalId), ...availableAnimals]
+                          : availableAnimals
+                      ).map(a => ({
                         value: a.id,
-                        label: `${a.name} (${a.tagNo})`,
+                        label: `${a.name} (${a.tagNo})${String(a.status || '').toLowerCase() === 'sold' ? ' [Sold]' : ''}`,
                         tag: a.tagNo,
                         name: a.name,
-                        sublabel: `${a.type === 'cow' ? 'Cow (गाय)' : 'Buffalo (भैंस)'}${a.breed ? ` • ${a.breed}` : ''}`,
-                        icon: a.type === 'cow' ? '🐄' : '🐃'
+                        sublabel: `${a.type === 'cow' ? 'Cow (गाय)' : a.type === 'keda' ? 'केड़ा (Keda)' : a.type === 'kedi' ? 'केडी (Kedi)' : 'Buffalo (भैंस)'}${a.breed ? ` • ${a.breed}` : ''}`,
+                        icon: a.type === 'cow' ? '🐄' : a.type === 'keda' ? '🐂' : '🐃'
                       }))}
                       value={sellForm.animalId}
                       onChange={handleAnimalSelect}
@@ -933,7 +1023,7 @@ export const AnimalSaleHub = () => {
                 <div className="p-3 grid grid-cols-2 gap-2 text-[11px]">
                   <div>पशु नाम: <strong>{selectedReceiptSale.animalName}</strong></div>
                   <div>टैग नं.: <strong className="font-mono">{selectedReceiptSale.tagNo}</strong></div>
-                  <div>प्रकार: <strong>{selectedReceiptSale.animalType === 'cow' ? 'गाय (Cow)' : 'भैंस (Buffalo)'}</strong></div>
+                  <div>प्रकार: <strong>{selectedReceiptSale.animalType === 'cow' ? 'गाय (Cow)' : selectedReceiptSale.animalType === 'keda' ? 'केड़ा (Keda)' : selectedReceiptSale.animalType === 'kedi' ? 'केडी (Kedi)' : 'भैंस (Buffalo)'}</strong></div>
                   <div>नस्ल: <strong>{selectedReceiptSale.breed || 'N/A'}</strong></div>
                 </div>
 

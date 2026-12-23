@@ -146,6 +146,7 @@ export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAd
       case 'keda': return '🐂 केड़ा (Keda - नर)';
       case 'kedi':
       case 'heifer': return '🐃 केडी (Kedi - मादा)';
+      case 'sold': return '🏷️ Sold (बिका हुआ)';
       default: return status;
     }
   };
