@@ -199,9 +199,6 @@ export const LoginPage = () => {
             <span className="text-xs font-black tracking-widest uppercase text-emerald-400 block">
               DAIRY FARM PRO 2.0
             </span>
-            <span className="text-[11px] text-slate-400 font-semibold">
-              {farmProfile?.farmName || 'SHIVAJI MILK CENTER'}
-            </span>
           </div>
         </div>
 
@@ -231,15 +228,11 @@ export const LoginPage = () => {
       <main className="w-full max-w-xl mx-auto my-auto py-6 z-10">
         <div className="bg-slate-900/90 backdrop-blur-xl border border-slate-800/90 rounded-3xl p-5 sm:p-8 shadow-2xl shadow-black/60 relative">
           
-          {/* Farm Branding Header */}
+          {/* Generic Branding Header (strict privacy on login screen) */}
           <div className="text-center space-y-1.5 pb-5 border-b border-slate-800/80">
             <h1 className="text-xl sm:text-2xl font-black text-white tracking-wide uppercase">
-              {farmProfile?.farmName || 'SHIVAJI MILK CENTER'}
+              DAIRY FARM PRO 2.0
             </h1>
-            
-            <p className="text-xs font-bold text-emerald-400">
-              {farmProfile?.ownerName || 'SATISH PATIDAR'} • {farmProfile?.address || 'CHAKROD KALAPIPAL'}
-            </p>
 
             <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
               {farmProfile?.tagline || 'शुद्ध एवं ताजा दूध, स्वस्थ परिवार (Pure & Fresh Milk)'}
@@ -556,14 +549,9 @@ export const LoginPage = () => {
       </main>
 
       {/* Footer info */}
-      <footer className="w-full max-w-5xl mx-auto text-center py-2 text-[11px] text-slate-500 font-semibold z-10 flex flex-col sm:flex-row items-center justify-between gap-1 border-t border-slate-800/50">
+      <footer className="w-full max-w-5xl mx-auto text-center py-2 text-[11px] text-slate-500 font-semibold z-10 flex items-center justify-center border-t border-slate-800/50">
         <div>
-          © {new Date().getFullYear()} {farmProfile?.farmName || 'SHIVAJI MILK CENTER'} • All Rights Reserved
-        </div>
-        <div className="flex items-center gap-3 text-slate-400">
-          <span>📞 {farmProfile?.phone || '8770234735'}</span>
-          <span>•</span>
-          <span>📍 {farmProfile?.address || 'CHAKROD KALAPIPAL'}</span>
+          © {new Date().getFullYear()} DAIRY FARM PRO • All Rights Reserved
         </div>
       </footer>
     </div>
