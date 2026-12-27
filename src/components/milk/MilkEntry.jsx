@@ -22,10 +22,16 @@ import { useAuth, ROLES } from '../../context/AuthContext';
 import { FatSnfCalculator } from './FatSnfCalculator';
 import { MilkSales } from './MilkSales';
 import { SearchableSelect } from '../common/SearchableSelect';
+import {
+  findActiveLactationForAnimal,
+  calculateDaysInMilk,
+  formatDateDMY,
+  getOrdinalLabel
+} from '../../utils/lactationUtils';
 
 export const MilkEntry = () => {
   const { t } = useLanguage();
-  const { milkEntries, addMilkEntry, addBulkMilkEntry, deleteMilkEntry, animals, addAnimal, stats } = useApp();
+  const { milkEntries, addMilkEntry, addBulkMilkEntry, deleteMilkEntry, animals, addAnimal, lactationRecords = [], stats } = useApp();
   const { currentUser } = useAuth();
 
   const [activeSubTab, setActiveSubTab] = useState('daily_entry'); // 'daily_entry' | 'history' | 'calculator' | 'sales'
@@ -160,7 +166,17 @@ export const MilkEntry = () => {
     };
   }, [milkEntries, entryDate, selectedShift]);
 
-  // Handle Option 1: Animal-wise Submit
+  // Currently selected animal & active lactation metadata (for live integration badge)
+  const selectedAnimalObj = useMemo(
+    () => (cattleMode === 'select' ? animals.find(a => a.tagNo === singleForm.animalId || a.id === singleForm.animalId) : null),
+    [cattleMode, animals, singleForm.animalId]
+  );
+  const selectedActiveLactation = useMemo(
+    () => (selectedAnimalObj ? findActiveLactationForAnimal(lactationRecords, selectedAnimalObj) : null),
+    [selectedAnimalObj, lactationRecords]
+  );
+
+  // Handle Option 1: Animal-wise Submit (auto-links active lactation & prevents duplicate entries)
   const handleSingleSubmit = (e) => {
     e.preventDefault();
     if (!singleForm.quantity || Number(singleForm.quantity) <= 0) return;
@@ -168,6 +184,7 @@ export const MilkEntry = () => {
     let tag = singleForm.animalId;
     let name = 'Unknown';
     let type = 'cow';
+    let permanentAnimalId = null;
 
     if (cattleMode === 'manual') {
       if (!manualCattle.tagNo || !manualCattle.name) {
@@ -188,17 +205,19 @@ export const MilkEntry = () => {
         weight: 400
       });
     } else {
-      const animal = animals.find(a => a.tagNo === singleForm.animalId);
+      const animal = animals.find(a => a.tagNo === singleForm.animalId || a.id === singleForm.animalId);
       if (animal) {
         tag = animal.tagNo;
         name = animal.name;
         type = animal.type;
+        permanentAnimalId = animal.id;
       }
     }
 
-    addMilkEntry({
+    const entryPayload = {
       entryMode: 'animal_wise',
       animalId: tag,
+      permanentAnimalId,
       animalName: name,
       animalType: type,
       date: entryDate,
@@ -208,14 +227,28 @@ export const MilkEntry = () => {
       snf: Number(singleForm.snf),
       rate: 0,
       recordedBy: currentUser.name
-    });
+    };
+
+    const result = addMilkEntry(entryPayload);
+    if (result && result.duplicate) {
+      const overwrite = window.confirm(
+        `A ${selectedShift} milk entry already exists for ${name} (${tag}) on ${formatDateDMY(entryDate)} (${result.existing.quantity} L).\n\nClick OK to UPDATE the existing entry instead of creating a duplicate.`
+      );
+      if (!overwrite) return;
+      addMilkEntry(entryPayload, { allowOverwrite: true });
+      setSingleForm({ ...singleForm, quantity: '' });
+      setSavedBatchMsg(`✓ Updated ${singleForm.quantity}L for ${name} (${tag}) — no duplicate created!`);
+      setTimeout(() => setSavedBatchMsg(''), 3000);
+      return;
+    }
 
     setSingleForm({
       ...singleForm,
       quantity: ''
     });
 
-    setSavedBatchMsg(`✓ Recorded ${singleForm.quantity}L for ${name} (${tag})!`);
+    const lacTag = result?.entry?.lactationNo ? ` [${getOrdinalLabel(result.entry.lactationNo)} Lac]` : '';
+    setSavedBatchMsg(`✓ Recorded ${singleForm.quantity}L for ${name} (${tag})${lacTag}!`);
     setTimeout(() => setSavedBatchMsg(''), 2500);
   };
 
@@ -644,7 +677,21 @@ export const MilkEntry = () => {
                   </div>
                 </div>
 
-                <div className="flex justify-end pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    {selectedAnimalObj && (
+                      selectedActiveLactation ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                          🔗 Auto-linked: {getOrdinalLabel(selectedActiveLactation.lactationNumber)} Lactation
+                          {selectedActiveLactation.milkStartDate && ` • ${calculateDaysInMilk(selectedActiveLactation.milkStartDate)} Days in Milk`}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-200">
+                          Linked to Permanent ID: <strong className="font-mono">{selectedAnimalObj.id}</strong> (Lac #{selectedAnimalObj.lactationNo || 1})
+                        </span>
+                      )
+                    )}
+                  </div>
                   <button
                     type="submit"
                     className="px-6 py-2.5 rounded-xl bg-dairy-600 hover:bg-dairy-700 text-white text-xs sm:text-sm font-bold shadow-md transition-all active:scale-95 flex items-center gap-2"

@@ -24,6 +24,7 @@ import { useAuth } from '../../context/AuthContext';
 import { MonthWiseConclusionTable } from './MonthWiseConclusionTable';
 import { CustomerDueMatrixReport } from './CustomerDueMatrixReport';
 import { DairyPlantReport } from './DairyPlantReport';
+import { LactationReports } from '../lactation/LactationReports';
 
 export const ReportsHub = () => {
   const { t } = useLanguage();
@@ -334,6 +335,19 @@ export const ReportsHub = () => {
           <h4 className="font-bold text-xs">Cattle Ranking</h4>
           <p className="text-[10px] mt-0.5 opacity-80 font-medium">Top Milking Animals</p>
         </button>
+
+        <button
+          onClick={() => setReportType('lactation_reports')}
+          className={`p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${
+            reportType === 'lactation_reports'
+              ? 'option-active-light'
+              : 'option-inactive-dark'
+          }`}
+        >
+          <Milk className="w-5 h-5 mb-1.5 text-teal-500" />
+          <h4 className="font-bold text-xs">Lactation Reports</h4>
+          <p className="text-[10px] mt-0.5 opacity-80 font-medium">5 Milking & Dry PDF/Excel</p>
+        </button>
       </div>
 
       {/* REPORT CONTENT AREA */}
@@ -343,6 +357,8 @@ export const ReportsHub = () => {
         <DairyPlantReport initialPlant="HARIHAR DAIRY" />
       ) : reportType === 'month_conclusion' ? (
         <MonthWiseConclusionTable />
+      ) : reportType === 'lactation_reports' ? (
+        <LactationReports />
       ) : reportType === 'all_sales' ? (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-5 space-y-4 print:p-0 print:border-0 print:shadow-none">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3 no-print print:hidden">

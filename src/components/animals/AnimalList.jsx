@@ -20,10 +20,11 @@ import { useApp } from '../../context/AppContext';
 import { useAuth, ROLES } from '../../context/AuthContext';
 import { AnimalDetailModal } from './AnimalDetailModal';
 import { AnimalFormModal } from './AnimalFormModal';
+import { buildAnimalMilkingProfile, formatDateDMY } from '../../utils/lactationUtils';
 
-export const AnimalList = ({ onNavigateSale }) => {
+export const AnimalList = ({ onNavigateSale, onOpenLactationHistory = null }) => {
   const { t } = useLanguage();
-  const { animals = [], deleteAnimal, updateAnimal, stats } = useApp();
+  const { animals = [], deleteAnimal, updateAnimal, lactationRecords = [], milkEntries = [], breedingRecords = [], stats } = useApp();
   const { currentUser } = useAuth();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -488,6 +489,26 @@ export const AnimalList = ({ onNavigateSale }) => {
                         <span className="text-[10px] text-slate-400 block font-semibold">Lactation (ब्यांत)</span>
                         <strong className="text-slate-800 font-bold">{animal.lactationNo || 1}</strong>
                       </div>
+                      {(() => {
+                        const mp = buildAnimalMilkingProfile(animal, lactationRecords, milkEntries, breedingRecords, null, animals);
+                        if (mp.status === 'dry' && mp.drySinceDate) {
+                          return (
+                            <div className="col-span-2 flex items-center justify-between px-2 py-1 rounded-lg bg-amber-100/80 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                              <span>🌾 Dry Since: {formatDateDMY(mp.drySinceDate)}</span>
+                              <span>{mp.daysDry}d dry</span>
+                            </div>
+                          );
+                        }
+                        if (mp.milkStartDate && mp.status !== 'sold') {
+                          return (
+                            <div className="col-span-2 flex items-center justify-between px-2 py-1 rounded-lg bg-emerald-100/80 border border-emerald-300 text-emerald-900 text-[10px] font-bold">
+                              <span>🥛 {mp.daysInMilk} Days in Milk</span>
+                              <span>Start: {formatDateDMY(mp.milkStartDate)}</span>
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
                       {isOwn ? (
                         <>
                           <div>
@@ -677,6 +698,7 @@ export const AnimalList = ({ onNavigateSale }) => {
           animal={selectedAnimal}
           onClose={() => setSelectedAnimal(null)}
           onSelectAnimal={(a) => setSelectedAnimal(a)}
+          onOpenLactationHistory={onOpenLactationHistory}
           onAddCalf={(mother) => {
             setEditingAnimal(null);
             setPreselectedMother(mother);

@@ -4,9 +4,64 @@ import {
   encodeTechnicianWithMeta,
   toDbStatus
 } from '../utils/aiHistoryUtils.js';
+import {
+  normalizeLactationRecord,
+  encodeMilkNotesWithLactation,
+  decodeMilkEntryMeta
+} from '../utils/lactationUtils.js';
 
-// Runtime cache indicating whether extended AI history columns exist in Supabase
+// Runtime caches indicating whether extended Supabase migration columns/tables exist
 let breedingExtendedColumnsSupported = null;
+let lactationTableSupported = null;
+let animalsMilkingColumnsSupported = null;
+let milkEntriesLactationColumnsSupported = null;
+
+const LACTATION_SYNC_QUEUE_KEY = 'dairy_lactation_sync_queue';
+
+const readLactationQueue = () => {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(LACTATION_SYNC_QUEUE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeLactationQueue = (items) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LACTATION_SYNC_QUEUE_KEY, JSON.stringify(items || []));
+  } catch {}
+};
+
+const enqueueLactationSync = (action, payload) => {
+  const queue = readLactationQueue();
+  const key = payload?.id;
+  const filtered = key ? queue.filter(q => !(q.action === action && q.payload?.id === key)) : queue;
+  filtered.push({ action, payload, queuedAt: new Date().toISOString() });
+  writeLactationQueue(filtered);
+};
+
+// Shared parser for milk_entries rows (decodes lactationId/lactationNo cleanly in both modes)
+export function parseMilkEntryRow(m) {
+  if (!m) return null;
+  const camel = snakeToCamel(m);
+  const decoded = decodeMilkEntryMeta(camel);
+  return {
+    ...camel,
+    lactationId: decoded.lactationId || null,
+    lactationNo: decoded.lactationNo ?? null,
+    permanentAnimalId: decoded.permanentAnimalId || null,
+    notes: decoded.cleanNotes || ''
+  };
+}
+
+// Shared parser for lactation_records rows
+export function parseLactationRow(l) {
+  if (!l) return null;
+  return normalizeLactationRecord(l);
+}
 
 // Shared parser used by both dbService.loadAll() and AppContext cloud merge
 export function parseBreedingRow(b) {
@@ -319,7 +374,8 @@ export const dbService = {
         healthRes,
         vacRes,
         brdRes,
-        cattleSalesRes
+        cattleSalesRes,
+        lactationRes
       ] = await Promise.all([
         supabase.from('farm_profile').select('*').maybeSingle().then(r => r.data),
         fetchAllSupabaseRows('animals', '*', 'created_at', false),
@@ -337,6 +393,7 @@ export const dbService = {
         fetchAllSupabaseRows('vaccinations', '*', 'created_at', false),
         fetchAllSupabaseRows('breeding_records', '*', 'created_at', false),
         fetchAllSupabaseRows('cattle_sales', '*', 'sale_date', false),
+        fetchAllSupabaseRows('lactation_records', '*', 'created_at', false),
       ]);
 
       // Process Customers from 'customers' table
@@ -470,7 +527,7 @@ export const dbService = {
         customers: mappedCustomers,
         customerTransactions: mappedTransactions,
         customerSales: mappedCustomerSales,
-        milkEntries: Array.isArray(legacyMilkRes) ? snakeToCamel(legacyMilkRes) : [],
+        milkEntries: Array.isArray(legacyMilkRes) ? legacyMilkRes.map(parseMilkEntryRow).filter(Boolean) : [],
         dairySales: Array.isArray(dairySalesRes) ? snakeToCamel(dairySalesRes) : [],
         rateMasterConfig: rateMasterRes ? snakeToCamel(rateMasterRes) : null,
         expenses: Array.isArray(expensesRes) ? snakeToCamel(expensesRes) : [],
@@ -479,6 +536,7 @@ export const dbService = {
         vaccinations: Array.isArray(vacRes) ? snakeToCamel(vacRes) : [],
         breedingRecords: Array.isArray(brdRes) ? brdRes.map(parseBreedingRow).filter(Boolean) : [],
         cattleSales: Array.isArray(cattleSalesRes) ? snakeToCamel(cattleSalesRes) : [],
+        lactationRecords: Array.isArray(lactationRes) ? lactationRes.map(parseLactationRow).filter(Boolean) : [],
       };
 
       // Fallback: If Supabase returned 0 customers and sales (e.g. quota exceeded or offline), fall back to initial_db snapshot
@@ -679,10 +737,24 @@ export const dbService = {
     } catch (e) {}
   },
 
-  // 6. Animals
+  // 6. Animals (with backward-compatible milking profile column detection)
+  async detectAnimalsMilkingColumns() {
+    if (animalsMilkingColumnsSupported !== null) return animalsMilkingColumnsSupported;
+    try {
+      const { error } = await supabase
+        .from('animals')
+        .select('milk_start_date, morning_milking_time, dry_since_date, planned_dry_days')
+        .limit(1);
+      animalsMilkingColumnsSupported = !error;
+    } catch {
+      animalsMilkingColumnsSupported = false;
+    }
+    return animalsMilkingColumnsSupported;
+  },
+
   async saveAnimal(animal) {
     try {
-      const payload = {
+      const basePayload = {
         id: animal.id || `ANM-${Date.now().toString().slice(-4)}`,
         tag_no: animal.tagNo || animal.tag_no,
         name: animal.name,
@@ -698,14 +770,39 @@ export const dbService = {
         daily_capacity: Number(animal.dailyCapacity || animal.daily_capacity || 0),
         status: animal.status || 'milking',
         lactation_no: Number(animal.lactationNo || animal.lactation_no || 1),
+        last_calving_date: animal.lastCalvingDate || animal.last_calving_date || null,
         photo: animal.photo || null,
         notes: animal.notes || null
       };
-      const { error } = await supabase.from('animals').upsert(payload);
+
+      const hasMilkingCols = await this.detectAnimalsMilkingColumns();
+      if (hasMilkingCols) {
+        const extPayload = {
+          ...basePayload,
+          milk_start_date: animal.milkStartDate || animal.milk_start_date || null,
+          morning_milking_time: animal.morningMilkingTime || animal.morning_milking_time || '05:30',
+          evening_milking_time: animal.eveningMilkingTime || animal.evening_milking_time || '17:30',
+          dry_since_date: animal.drySinceDate || animal.dry_since_date || null,
+          planned_dry_days: Number(animal.plannedDryDays ?? animal.planned_dry_days ?? (animal.type === 'cow' ? 305 : 300)),
+          current_fat: animal.currentFat !== undefined && animal.currentFat !== null && animal.currentFat !== ''
+            ? Number(animal.currentFat)
+            : null
+        };
+        const { error: extError } = await supabase.from('animals').upsert(extPayload);
+        if (!extError) {
+          console.log('✓ Animal & milking profile synced to Supabase:', extPayload.name);
+          return { success: true, mode: 'extended' };
+        }
+        animalsMilkingColumnsSupported = false;
+      }
+
+      const { error } = await supabase.from('animals').upsert(basePayload);
       if (error) console.error('Supabase saveAnimal error:', error);
-      else console.log('✓ Animal directly synced to Supabase:', payload.name);
+      else console.log('✓ Animal directly synced to Supabase:', basePayload.name);
+      return { success: !error, mode: 'compat' };
     } catch (e) {
       console.error('saveAnimal exception:', e);
+      return { success: false, error: e?.message };
     }
   },
 
@@ -715,10 +812,29 @@ export const dbService = {
     } catch (e) {}
   },
 
-  // 7. Milk Production Entries (Farm Milk)
+  // 7. Milk Production Entries (Farm Milk — linked cleanly to active lactation)
+  async detectMilkEntriesLactationColumns() {
+    if (milkEntriesLactationColumnsSupported !== null) return milkEntriesLactationColumnsSupported;
+    try {
+      const { error } = await supabase
+        .from('milk_entries')
+        .select('lactation_id, lactation_no, permanent_animal_id')
+        .limit(1);
+      milkEntriesLactationColumnsSupported = !error;
+    } catch {
+      milkEntriesLactationColumnsSupported = false;
+    }
+    return milkEntriesLactationColumnsSupported;
+  },
+
   async saveMilkEntry(entry) {
     try {
-      const payload = {
+      const encodedNotes = encodeMilkNotesWithLactation(entry.notes || '', {
+        lactationId: entry.lactationId || entry.lactation_id || null,
+        lactationNo: entry.lactationNo ?? entry.lactation_no ?? null,
+        permanentAnimalId: entry.permanentAnimalId || entry.permanent_animal_id || null
+      });
+      const basePayload = {
         id: entry.id || `MILK-${Date.now().toString().slice(-4)}`,
         entry_mode: entry.entryMode || 'animal_wise',
         bulk_type: entry.bulkType || null,
@@ -732,13 +848,33 @@ export const dbService = {
         snf: Number(entry.snf || 0),
         rate: Number(entry.rate || 0),
         recorded_by: entry.recordedBy || entry.recorded_by || 'Dairy Manager',
-        notes: entry.notes || null
+        notes: encodedNotes
       };
-      const { error } = await supabase.from('milk_entries').upsert(payload);
+
+      const hasLacCols = await this.detectMilkEntriesLactationColumns();
+      if (hasLacCols) {
+        const extPayload = {
+          ...basePayload,
+          notes: (entry.notes || '').trim() || null,
+          lactation_id: entry.lactationId || entry.lactation_id || null,
+          lactation_no: entry.lactationNo !== undefined && entry.lactationNo !== null ? Number(entry.lactationNo) : null,
+          permanent_animal_id: entry.permanentAnimalId || entry.permanent_animal_id || null
+        };
+        const { error: extError } = await supabase.from('milk_entries').upsert(extPayload);
+        if (!extError) {
+          console.log('✓ Milk Entry & lactation link synced to Supabase');
+          return { success: true, mode: 'extended' };
+        }
+        milkEntriesLactationColumnsSupported = false;
+      }
+
+      const { error } = await supabase.from('milk_entries').upsert(basePayload);
       if (error) console.error('Supabase saveMilkEntry error:', error);
       else console.log('✓ Milk Entry directly synced to Supabase');
+      return { success: !error, mode: 'compat' };
     } catch (e) {
       console.error('saveMilkEntry exception:', e);
+      return { success: false, error: e?.message };
     }
   },
 
@@ -746,6 +882,145 @@ export const dbService = {
     try {
       await supabase.from('milk_entries').delete().eq('id', id);
     } catch (e) {}
+  },
+
+  // 7.1 Lactation Records (Online Supabase + Offline Sync Queue)
+  async detectLactationTable() {
+    if (lactationTableSupported !== null) return lactationTableSupported;
+    try {
+      const { error } = await supabase.from('lactation_records').select('id').limit(1);
+      lactationTableSupported = !error;
+    } catch {
+      lactationTableSupported = false;
+    }
+    return lactationTableSupported;
+  },
+
+  async saveLactationRecord(record) {
+    const norm = normalizeLactationRecord(record);
+    if (!norm) return { success: false, error: 'Invalid lactation record' };
+
+    const payload = {
+      id: norm.id,
+      animal_id: norm.animalId,
+      tag_no: norm.tagNo || null,
+      animal_name: norm.animalName || null,
+      animal_type: norm.animalType || 'buffalo',
+      lactation_number: norm.lactationNumber,
+      calving_date: norm.calvingDate || null,
+      milk_start_date: norm.milkStartDate || null,
+      milk_stop_date: norm.milkStopDate || null,
+      planned_dry_days: norm.plannedDryDays || null,
+      planned_dry_date: norm.plannedDryDate || null,
+      morning_start_time: norm.morningStartTime || '05:30',
+      evening_start_time: norm.eveningStartTime || '17:30',
+      last_morning_milk: Number(norm.lastMorningMilk || 0),
+      last_evening_milk: Number(norm.lastEveningMilk || 0),
+      total_lactation_days: norm.totalLactationDays !== null ? Number(norm.totalLactationDays) : null,
+      stop_reason: norm.stopReason || null,
+      stop_remarks: norm.stopRemarks || null,
+      status: norm.status || 'active',
+      notes: norm.notes || null,
+      updated_at: new Date().toISOString()
+    };
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueLactationSync('upsert', norm);
+        return { success: false, queued: true, offline: true };
+      }
+
+      const { error } = await supabase.from('lactation_records').upsert(payload);
+      if (error) {
+        lactationTableSupported = false;
+        enqueueLactationSync('upsert', norm);
+        console.warn('Supabase lactation_records save queued locally:', error.message);
+        return { success: false, queued: true, error: error.message };
+      }
+      lactationTableSupported = true;
+      console.log('✓ Lactation record synced to Supabase:', norm.id);
+      return { success: true, id: norm.id };
+    } catch (e) {
+      enqueueLactationSync('upsert', norm);
+      return { success: false, queued: true, error: e?.message };
+    }
+  },
+
+  async deleteLactationRecord(id) {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueLactationSync('delete', { id });
+        return { success: false, queued: true, offline: true };
+      }
+      const { error } = await supabase.from('lactation_records').delete().eq('id', id);
+      if (error) {
+        enqueueLactationSync('delete', { id });
+        return { success: false, queued: true, error: error.message };
+      }
+      return { success: true };
+    } catch (e) {
+      enqueueLactationSync('delete', { id });
+      return { success: false, queued: true, error: e?.message };
+    }
+  },
+
+  async flushLactationSyncQueue() {
+    const queue = readLactationQueue();
+    if (!Array.isArray(queue) || queue.length === 0) return { synced: 0, remaining: 0 };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { synced: 0, remaining: queue.length };
+    }
+
+    const remaining = [];
+    let synced = 0;
+
+    for (const item of queue) {
+      try {
+        if (item.action === 'delete') {
+          const { error } = await supabase.from('lactation_records').delete().eq('id', item.payload.id);
+          if (error) remaining.push(item);
+          else synced += 1;
+        } else {
+          const norm = normalizeLactationRecord(item.payload);
+          if (!norm) continue;
+          const { error } = await supabase.from('lactation_records').upsert({
+            id: norm.id,
+            animal_id: norm.animalId,
+            tag_no: norm.tagNo || null,
+            animal_name: norm.animalName || null,
+            animal_type: norm.animalType || 'buffalo',
+            lactation_number: norm.lactationNumber,
+            calving_date: norm.calvingDate || null,
+            milk_start_date: norm.milkStartDate || null,
+            milk_stop_date: norm.milkStopDate || null,
+            planned_dry_days: norm.plannedDryDays || null,
+            planned_dry_date: norm.plannedDryDate || null,
+            morning_start_time: norm.morningStartTime || '05:30',
+            evening_start_time: norm.eveningStartTime || '17:30',
+            last_morning_milk: Number(norm.lastMorningMilk || 0),
+            last_evening_milk: Number(norm.lastEveningMilk || 0),
+            total_lactation_days: norm.totalLactationDays !== null ? Number(norm.totalLactationDays) : null,
+            stop_reason: norm.stopReason || null,
+            stop_remarks: norm.stopRemarks || null,
+            status: norm.status || 'active',
+            notes: norm.notes || null,
+            updated_at: new Date().toISOString()
+          });
+          if (error) remaining.push(item);
+          else synced += 1;
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    writeLactationQueue(remaining);
+    if (synced > 0) lactationTableSupported = true;
+    return { synced, remaining: remaining.length };
+  },
+
+  getPendingLactationSyncCount() {
+    return readLactationQueue().length;
   },
 
   // 8. Wholesale Dairy Plant Sales

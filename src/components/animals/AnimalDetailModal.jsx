@@ -30,11 +30,37 @@ import {
   getStatusDisplay,
   getCanonicalAnimalKey
 } from '../../utils/aiHistoryUtils';
+import {
+  buildAnimalMilkingProfile,
+  formatDateDMY as formatDMYSlash,
+  getOrdinalLabel
+} from '../../utils/lactationUtils';
+import { StopMilkingModal } from '../lactation/StopMilkingModal';
+import { StartLactationModal } from '../lactation/StartLactationModal';
+import { EditMilkingProfileModal } from '../lactation/EditMilkingProfileModal';
 
-export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAddCalf = null }) => {
+export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAddCalf = null, onOpenLactationHistory = null }) => {
   const { t } = useLanguage();
-  const { animals = [], milkEntries, healthRecords, vaccinations, breedingRecords, updateAnimal } = useApp();
-  const [activeTab, setActiveTab] = useState('overview'); // overview, calves, milk, health, breeding
+  const {
+    animals = [],
+    milkEntries,
+    healthRecords,
+    vaccinations,
+    breedingRecords,
+    lactationRecords = [],
+    updateAnimal,
+    saveAnimalMilkingProfile,
+    stopAnimalMilking,
+    startNewLactation
+  } = useApp();
+  const [activeTab, setActiveTab] = useState('overview'); // overview, lactation, calves, milk, health, breeding
+  const [showStopModal, setShowStopModal] = useState(false);
+  const [showNewLacModal, setShowNewLacModal] = useState(false);
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+
+  // Live animal reference so updates inside modal reflect immediately
+  const liveAnimal = animals.find(a => a.id === animal.id) || animal;
+  const milkingProfile = buildAnimalMilkingProfile(liveAnimal, lactationRecords, milkEntries, breedingRecords, null, animals);
 
   const handlePhotoFile = (file) => {
     if (!file) return;
@@ -235,6 +261,7 @@ export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAd
         <div className="flex border-b border-slate-200 bg-slate-50 px-3 pt-2 gap-1 overflow-x-auto flex-shrink-0">
           {[
             { id: 'overview', label: 'Overview (सामान्य विवरण)', icon: Info },
+            { id: 'lactation', label: `🥛 Lactation (${milkingProfile.milkStartDate ? `${milkingProfile.daysInMilk}d` : getOrdinalLabel(milkingProfile.lactationNo)})`, icon: Activity },
             { id: 'calves', label: `🍼 Calves / बच्चे (${calves.length})`, icon: Sparkles },
             { id: 'milk', label: `Milk History / दूध इतिहास (${animalMilkLogs.length})`, icon: Milk },
             { id: 'health', label: `Health Logs / स्वास्थ्य (${animalHealthLogs.length})`, icon: HeartPulse },
@@ -379,6 +406,133 @@ export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAd
                   <span>{animal.notes}</span>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB: LACTATION & MILKING PROFILE */}
+          {activeTab === 'lactation' && (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <span className="text-[10px] font-bold uppercase text-emerald-700 block">Days in Milk</span>
+                  <strong className="text-lg font-black text-emerald-900">
+                    {milkingProfile.milkStartDate ? `${milkingProfile.daysInMilk} d` : '—'}
+                  </strong>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Calving Date</span>
+                  <strong className="text-sm font-black text-slate-900">{formatDMYSlash(milkingProfile.calvingDate)}</strong>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Milk Start Date</span>
+                  <strong className="text-sm font-black text-slate-900">{formatDMYSlash(milkingProfile.milkStartDate)}</strong>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                  <span className="text-[10px] font-bold uppercase text-amber-700 block">
+                    {milkingProfile.status === 'dry' ? 'Dry Since' : 'Days to Dry'}
+                  </span>
+                  <strong className="text-sm font-black text-amber-900">
+                    {milkingProfile.status === 'dry'
+                      ? formatDMYSlash(milkingProfile.drySinceDate)
+                      : milkingProfile.daysRemainingToDry !== null
+                      ? `${milkingProfile.daysRemainingToDry} d`
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold block">Lactation Number</span>
+                  <strong className="text-slate-900">{getOrdinalLabel(milkingProfile.lactationNo)}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold block">Milking Times</span>
+                  <strong className="text-slate-900">{milkingProfile.morningStartTime} / {milkingProfile.eveningStartTime}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold block">Current Daily Milk</span>
+                  <strong className="text-emerald-700">{milkingProfile.currentDailyMilk} L (M:{milkingProfile.morningMilk} / E:{milkingProfile.eveningMilk})</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold block">Current Fat %</span>
+                  <strong className="text-slate-900">{milkingProfile.currentFat > 0 ? `${milkingProfile.currentFat}%` : '—'}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold block">Prev Lactation Days</span>
+                  <strong className="text-slate-900">{milkingProfile.previousLactationDays} d</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold block">Total Production Days</span>
+                  <strong className="text-slate-900">{milkingProfile.totalMilkProductionDays} d</strong>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEditProfileModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
+                >
+                  Edit Milking Profile
+                </button>
+                {milkingProfile.status !== 'dry' && milkingProfile.status !== 'sold' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowStopModal(true)}
+                    className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-black cursor-pointer"
+                  >
+                    🛑 STOP MILKING
+                  </button>
+                )}
+                {milkingProfile.status !== 'sold' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewLacModal(true)}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer"
+                  >
+                    + NEW LACTATION
+                  </button>
+                )}
+                {onOpenLactationHistory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenLactationHistory(liveAnimal.id);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold cursor-pointer"
+                  >
+                    Full Milking History →
+                  </button>
+                )}
+              </div>
+
+              {/* Mini Lactation History List */}
+              <div className="space-y-2">
+                <h4 className="font-bold text-slate-700">Lactation History ({milkingProfile.lactations.length})</h4>
+                {milkingProfile.lactations.length === 0 ? (
+                  <p className="text-slate-400 text-center py-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                    No lactation records yet. Click <strong>Edit Milking Profile</strong> or <strong>+ NEW LACTATION</strong> to record real dates.
+                  </p>
+                ) : (
+                  milkingProfile.lactations.map(l => (
+                    <div key={l.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="text-slate-900">{getOrdinalLabel(l.lactationNumber)} Lactation</strong>
+                        <span className="text-[11px] text-slate-500 block">
+                          Calving: {formatDMYSlash(l.calvingDate)} • Start: {formatDMYSlash(l.milkStartDate)} • Stop: {l.milkStopDate ? formatDMYSlash(l.milkStopDate) : 'Active'}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <strong className="text-emerald-700 block">{l.daysInMilk} d • {l.totalMilk} L</strong>
+                        <span className="text-[10px] uppercase font-bold text-slate-500">{l.status}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           )}
 
@@ -644,6 +798,38 @@ export const AnimalDetailModal = ({ animal, onClose, onSelectAnimal = null, onAd
           </button>
         </div>
       </div>
+
+      {showStopModal && (
+        <StopMilkingModal
+          profile={milkingProfile}
+          onClose={() => setShowStopModal(false)}
+          onConfirm={(data) => {
+            stopAnimalMilking(liveAnimal.id, data);
+            setShowStopModal(false);
+          }}
+        />
+      )}
+      {showNewLacModal && (
+        <StartLactationModal
+          profile={milkingProfile}
+          lactationRecords={lactationRecords}
+          onClose={() => setShowNewLacModal(false)}
+          onConfirm={(data) => {
+            startNewLactation(liveAnimal.id, data);
+            setShowNewLacModal(false);
+          }}
+        />
+      )}
+      {showEditProfileModal && (
+        <EditMilkingProfileModal
+          profile={milkingProfile}
+          onClose={() => setShowEditProfileModal(false)}
+          onSave={(data) => {
+            saveAnimalMilkingProfile(liveAnimal.id, data);
+            setShowEditProfileModal(false);
+          }}
+        />
+      )}
     </div>
   );
 };

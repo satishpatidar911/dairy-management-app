@@ -35,6 +35,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isOpen, onClose, onToggle, on
   const navItems = [
     { id: 'dashboard', label: 'DASHBOARD', icon: LayoutDashboard, badge: null },
     { id: 'animals', label: 'CATTLE MANAGEMENT', icon: HeartPulse, badge: stats.totalAnimals },
+    { id: 'lactation', label: 'MILKING & LACTATION', icon: Droplets, badge: 'NEW', badgeColor: 'bg-teal-600' },
     { id: 'animal-sales', label: 'ANIMAL SALES', icon: Tag, badge: cattleSales && cattleSales.length > 0 ? cattleSales.length : null, badgeColor: 'bg-amber-600' },
     { id: 'milk', label: 'MILK PRODUCTION', icon: Milk, badge: `${stats.todayMilkTotal}L` },
     { id: 'selling', label: 'MILK SALES', icon: Truck, badge: `${stats.todayTotalSaleVolume}L`, badgeColor: 'bg-emerald-600' },

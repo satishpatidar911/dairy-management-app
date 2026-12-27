@@ -14,6 +14,7 @@ import { FarmSettingsModal } from './components/settings/FarmSettingsModal';
 import { Dashboard } from './components/dashboard/Dashboard';
 import { AnimalList } from './components/animals/AnimalList';
 import { AnimalSaleHub } from './components/animals/AnimalSaleHub';
+import { MilkingLactationHub } from './components/lactation/MilkingLactationHub';
 import { MilkEntry } from './components/milk/MilkEntry';
 import { MilkSellingHub } from './components/selling/MilkSellingHub';
 import { CustomerList } from './components/customers/CustomerList';
@@ -104,6 +105,7 @@ function AppContent() {
     return currentUser?.role === ROLES.WORKER ? 'worker' : 'dashboard';
   });
   const [analysisCustomerId, setAnalysisCustomerId] = useState(null);
+  const [lactationAnimalId, setLactationAnimalId] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('dairy_sidebar_open');
@@ -174,6 +176,11 @@ function AppContent() {
     setActiveTab('customer-analysis');
   };
 
+  const handleOpenLactationHistory = (animalId = null) => {
+    setLactationAnimalId(animalId);
+    setActiveTab('lactation');
+  };
+
   const renderContent = () => {
     switch (activeTab) {
       case 'dashboard':
@@ -185,9 +192,16 @@ function AppContent() {
           />
         );
       case 'animals':
-        return <AnimalList onNavigateSale={() => setActiveTab('animal-sales')} />;
+        return (
+          <AnimalList
+            onNavigateSale={() => setActiveTab('animal-sales')}
+            onOpenLactationHistory={handleOpenLactationHistory}
+          />
+        );
       case 'animal-sales':
         return <AnimalSaleHub />;
+      case 'lactation':
+        return <MilkingLactationHub key={lactationAnimalId || 'all'} initialAnimalId={lactationAnimalId} />;
       case 'milk':
         return <MilkEntry />;
       case 'selling':

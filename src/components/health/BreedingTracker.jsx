@@ -34,6 +34,8 @@ import {
   getStatusDisplay,
   findMatchingAnimal
 } from '../../utils/aiHistoryUtils';
+import { buildAnimalMilkingProfile, getOrdinalLabel } from '../../utils/lactationUtils';
+import { StartLactationModal } from '../lactation/StartLactationModal';
 
 export const BreedingTracker = () => {
   const {
@@ -41,7 +43,10 @@ export const BreedingTracker = () => {
     addBreedingRecord,
     updateBreedingRecord,
     animals,
-    updateAnimal
+    updateAnimal,
+    lactationRecords = [],
+    milkEntries = [],
+    startNewLactation
   } = useApp();
 
   // Primary View: 'cards' (Buffalo Breeding Cards) | 'dashboard' (AI History Dashboard) | 'entries' (All Individual AI Entries)
@@ -57,6 +62,7 @@ export const BreedingTracker = () => {
   const [historyAnimalKey, setHistoryAnimalKey] = useState(null);
   const [calfMother, setCalfMother] = useState(null);
   const [isCalfModalOpen, setIsCalfModalOpen] = useState(false);
+  const [lacModalTarget, setLacModalTarget] = useState(null); // { profile, breedingRecord }
 
   // Toast feedback
   const [toast, setToast] = useState('');
@@ -216,6 +222,29 @@ export const BreedingTracker = () => {
     const mother = findMatchingAnimal(rec, animals);
     setCalfMother(mother || { tagNo: rec.animalId, name: rec.animalName, type: rec.animalType || 'buffalo' });
     setIsCalfModalOpen(true);
+  };
+
+  const handleOpenStartLactation = (rec) => {
+    const mother = findMatchingAnimal(rec, animals);
+    if (!mother) {
+      showToast('⚠️ Matching animal record not found in Cattle Management.');
+      return;
+    }
+    const profile = buildAnimalMilkingProfile(mother, lactationRecords, milkEntries, breedingRecords, null, animals);
+    setLacModalTarget({ profile, breedingRecord: rec });
+  };
+
+  const handleConfirmNewLactationFromBreeding = (data) => {
+    if (!lacModalTarget) return;
+    const { profile, breedingRecord } = lacModalTarget;
+    const res = startNewLactation(profile.animalId, data);
+    if (res?.success) {
+      if (breedingRecord && breedingRecord.aiResult !== 'calved') {
+        updateBreedingRecord(breedingRecord.id, { status: 'calved' });
+      }
+      showToast(`✓ ${profile.name}: Started ${getOrdinalLabel(res.lactation.lactationNumber)} Lactation (Calving ${formatDateDMY(data.calvingDate)})!`);
+    }
+    setLacModalTarget(null);
   };
 
   const getStatusBadge = (aiResult) => {
@@ -408,14 +437,24 @@ export const BreedingTracker = () => {
             )}
 
             {(s.lastAiResult === 'pregnant' || s.lastAiResult === 'calved') && (
-              <button
-                type="button"
-                onClick={() => handleOpenAddCalf(s.lastAttempt)}
-                className="flex-1 py-2 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>🍼 बच्चा जोड़ें</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleOpenAddCalf(s.lastAttempt)}
+                  className="flex-1 py-2 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>🍼 बच्चा जोड़ें</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenStartLactation(s.lastAttempt)}
+                  className="flex-1 py-2 px-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+                  title="Mark Calved & Start New Lactation"
+                >
+                  <span>🥛 New Lactation</span>
+                </button>
+              </>
             )}
 
             <button
@@ -958,6 +997,15 @@ export const BreedingTracker = () => {
             setIsCalfModalOpen(false);
             setCalfMother(null);
           }}
+        />
+      )}
+
+      {lacModalTarget && (
+        <StartLactationModal
+          profile={lacModalTarget.profile}
+          lactationRecords={lactationRecords}
+          onClose={() => setLacModalTarget(null)}
+          onConfirm={handleConfirmNewLactationFromBreeding}
         />
       )}
     </div>

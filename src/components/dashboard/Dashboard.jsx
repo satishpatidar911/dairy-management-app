@@ -13,6 +13,7 @@ import {
 import { useLanguage } from "../../context/LanguageContext";
 import { useApp } from "../../context/AppContext";
 import { useAuth } from "../../context/AuthContext";
+import { MilkingOverviewSection } from "../lactation/MilkingOverviewSection";
 
 // ---------- Design tokens ----------
 const darkTokens = {
@@ -1561,6 +1562,9 @@ export const Dashboard = ({ onNavigate, onOpenQuickEntry, onOpenFarmSettings }) 
               onClick={() => onNavigate && onNavigate('animal-sales')}
             />
           </div>
+
+          {/* Dedicated Section: MILKING DETAILS & LACTATION OVERVIEW */}
+          <MilkingOverviewSection onNavigate={onNavigate} isDark={isDark} />
 
           {/* Charts Row: Milk Yield + Animal Summary */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

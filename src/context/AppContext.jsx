@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { dbService, parseBreedingRow } from '../services/dbService';
+import { dbService, parseBreedingRow, parseLactationRow, parseMilkEntryRow } from '../services/dbService';
 import {
   normalizeBreedingRecord,
   enrichBreedingRecords,
@@ -7,6 +7,17 @@ import {
   PD_REMINDER_DAYS,
   PD_OVERDUE_DAYS
 } from '../utils/aiHistoryUtils.js';
+import {
+  normalizeLactationRecord,
+  findActiveLactationForAnimal,
+  findDuplicateMilkEntry,
+  getNextLactationNumber,
+  calculateDaysInMilk,
+  addDaysToDate,
+  getDefaultDryDays,
+  getTodayIso,
+  toIsoDate
+} from '../utils/lactationUtils.js';
 import { supabase } from '../utils/supabase.js';
 import { idbStorage } from '../utils/idbStorage.js';
 
@@ -290,6 +301,15 @@ export const AppProvider = ({ children }) => {
     return saved !== null ? JSON.parse(saved) : [];
   });
 
+  // Lactation Records (ब्यांत एवं दुग्ध काल रिकॉर्ड्स)
+  const [lactationRecords, setLactationRecords] = useState(() => {
+    const saved = safeGetItem('dairy_lactation_records', []);
+    return Array.isArray(saved) ? saved.map(normalizeLactationRecord).filter(Boolean) : [];
+  });
+  const [pendingLactationSyncCount, setPendingLactationSyncCount] = useState(() => {
+    try { return dbService.getPendingLactationSyncCount(); } catch { return 0; }
+  });
+
   const DEFAULT_GOOGLE_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1-YeMwL36BtMSzMvlbJs8xm3CHWpsm7SsFfRQPlK6-8E/export?format=csv&gid=787113179';
 
   // 🌐 4. Google Form & Google Sheets Configuration (Manual Sync only, Supabase is Primary DB)
@@ -349,6 +369,10 @@ export const AppProvider = ({ children }) => {
   animalsRef.current = animals;
   const cattleSalesRef = useRef(cattleSales);
   cattleSalesRef.current = cattleSales;
+  const lactationRecordsRef = useRef(lactationRecords);
+  lactationRecordsRef.current = lactationRecords;
+  const milkEntriesRef = useRef(milkEntries);
+  milkEntriesRef.current = milkEntries;
   const isSyncingCloudRef = useRef(false);
 
   // Helper to check if running on local development machine
@@ -409,6 +433,9 @@ export const AppProvider = ({ children }) => {
       // Covers current active month and latest records by ID without any truncation
       const currentMonthIso = new Date().toISOString().slice(0, 7) + '-01';
 
+      // Safe wrapper: @supabase/supabase-js v2 returns a PromiseLike thenable without .catch()
+      const safeQuery = (builder) => Promise.resolve(builder).then(r => r, () => ({ data: [] }));
+
       const [
         recentDeliveriesRes,
         topDeliveriesRes,
@@ -418,49 +445,64 @@ export const AppProvider = ({ children }) => {
         cloudExpensesRes,
         cloudAnimalsRes,
         cloudCattleSalesRes,
+        cloudLactationRes,
         cloudDb
       ] = await Promise.all([
-        supabase
-          .from('milk_deliveries')
-          .select('delivery_id, delivery_date, delivery_time, customer_id, customer_name_original, milk_liters, bill_amount, other_customer_note, source_row')
-          .gte('delivery_date', currentMonthIso)
-          .order('delivery_date', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('milk_deliveries')
-          .select('delivery_id, delivery_date, delivery_time, customer_id, customer_name_original, milk_liters, bill_amount, other_customer_note, source_row')
-          .order('delivery_id', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('breeding_records')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('health_records')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('vaccinations')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('expenses')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('animals')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .catch(() => ({ data: [] })),
-        supabase
-          .from('cattle_sales')
-          .select('*')
-          .order('sale_date', { ascending: false })
-          .catch(() => ({ data: [] })),
+        safeQuery(
+          supabase
+            .from('milk_deliveries')
+            .select('delivery_id, delivery_date, delivery_time, customer_id, customer_name_original, milk_liters, bill_amount, other_customer_note, source_row')
+            .gte('delivery_date', currentMonthIso)
+            .order('delivery_date', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('milk_deliveries')
+            .select('delivery_id, delivery_date, delivery_time, customer_id, customer_name_original, milk_liters, bill_amount, other_customer_note, source_row')
+            .order('delivery_id', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('breeding_records')
+            .select('*')
+            .order('created_at', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('health_records')
+            .select('*')
+            .order('created_at', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('vaccinations')
+            .select('*')
+            .order('created_at', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('expenses')
+            .select('*')
+            .order('created_at', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('animals')
+            .select('*')
+            .order('created_at', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('cattle_sales')
+            .select('*')
+            .order('sale_date', { ascending: false })
+        ),
+        safeQuery(
+          supabase
+            .from('lactation_records')
+            .select('*')
+            .order('created_at', { ascending: false })
+        ),
         shouldLoadFullCloud ? dbService.loadAll().catch(() => null) : Promise.resolve(null)
       ]);
 
@@ -490,6 +532,13 @@ export const AppProvider = ({ children }) => {
             dailyCapacity: Number(a.daily_capacity || 0),
             status: a.status || 'milking',
             lactationNo: Number(a.lactation_no || 1),
+            lastCalvingDate: a.last_calving_date || animMap.get(a.id)?.lastCalvingDate || null,
+            milkStartDate: a.milk_start_date || animMap.get(a.id)?.milkStartDate || null,
+            morningMilkingTime: a.morning_milking_time || animMap.get(a.id)?.morningMilkingTime || '05:30',
+            eveningMilkingTime: a.evening_milking_time || animMap.get(a.id)?.eveningMilkingTime || '17:30',
+            drySinceDate: a.dry_since_date || animMap.get(a.id)?.drySinceDate || null,
+            plannedDryDays: Number(a.planned_dry_days ?? animMap.get(a.id)?.plannedDryDays ?? (a.type === 'cow' ? 305 : 300)),
+            currentFat: a.current_fat !== undefined && a.current_fat !== null ? Number(a.current_fat) : (animMap.get(a.id)?.currentFat ?? 0),
             photo: a.photo || animMap.get(a.id)?.photo || null,
             notes: a.notes
           });
@@ -631,6 +680,49 @@ export const AppProvider = ({ children }) => {
       const finalCattleSales = Array.from(csMap.values()).sort(
         (a, b) => new Date(b.saleDate || b.createdAt || 0) - new Date(a.saleDate || a.createdAt || 0)
       );
+
+      // Lactation Records: Merge local + IndexedDB + local server + Supabase (never drops offline history!)
+      const lacMap = new Map();
+      const seedLactations = [
+        ...(Array.isArray(lactationRecordsRef.current) ? lactationRecordsRef.current : []),
+        ...(Array.isArray(baseDb?.lactationRecords) ? baseDb.lactationRecords : []),
+        ...(Array.isArray(cloudDb?.lactationRecords) ? cloudDb.lactationRecords : []),
+        ...(Array.isArray(activeDb?.lactationRecords) ? activeDb.lactationRecords : []),
+        ...(Array.isArray(cloudLactationRes?.data) ? cloudLactationRes.data.map(parseLactationRow) : [])
+      ];
+      seedLactations.forEach(raw => {
+        const norm = normalizeLactationRecord(raw);
+        if (!norm || !norm.id) return;
+        const existing = lacMap.get(norm.id);
+        if (!existing) {
+          lacMap.set(norm.id, norm);
+        } else {
+          // Keep the most recently updated copy
+          const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+          const normTime = new Date(norm.updatedAt || norm.createdAt || 0).getTime();
+          lacMap.set(norm.id, normTime >= existingTime ? { ...existing, ...norm } : { ...norm, ...existing });
+        }
+      });
+      const finalLactationRecords = Array.from(lacMap.values()).sort(
+        (a, b) => (a.lactationNumber - b.lactationNumber) || (new Date(a.milkStartDate || a.createdAt || 0) - new Date(b.milkStartDate || b.createdAt || 0))
+      );
+
+      // Merge any local milkEntries safely with cloud milkEntries (decoding lactation metadata)
+      if (Array.isArray(finalMilkEntries)) {
+        const milkMap = new Map();
+        finalMilkEntries.forEach(m => {
+          const parsed = parseMilkEntryRow(m);
+          if (parsed?.id) milkMap.set(parsed.id, parsed);
+        });
+        (milkEntriesRef.current || []).forEach(m => {
+          if (m?.id && !milkMap.has(m.id)) {
+            milkMap.set(m.id, parseMilkEntryRow(m));
+          }
+        });
+        finalMilkEntries = Array.from(milkMap.values()).sort(
+          (a, b) => (toIsoDate(b.date) < toIsoDate(a.date) ? -1 : toIsoDate(b.date) > toIsoDate(a.date) ? 1 : 0)
+        );
+      }
 
       // Reconcile live Supabase deliveries directly into memory arrays
       const rawRows = [...(recentDeliveriesRes.data || []), ...(topDeliveriesRes.data || [])];
@@ -858,6 +950,10 @@ export const AppProvider = ({ children }) => {
         setCattleSales(finalCattleSales);
         safeSetItem('dairy_cattle_sales', finalCattleSales);
       }
+      if (Array.isArray(finalLactationRecords)) {
+        setLactationRecords(finalLactationRecords);
+        safeSetItem('dairy_lactation_records', finalLactationRecords);
+      }
 
       // Cache full dataset in client-side IndexedDB for instant load on reload / mobile
       idbStorage.set('dairy_full_database', {
@@ -874,6 +970,7 @@ export const AppProvider = ({ children }) => {
         vaccinations: finalVaccinations,
         breedingRecords: finalBreedingRecords,
         cattleSales: finalCattleSales,
+        lactationRecords: finalLactationRecords,
         googleSheetsConfig,
         syncedRowKeys
       }).catch(() => {});
@@ -897,6 +994,7 @@ export const AppProvider = ({ children }) => {
             vaccinations: finalVaccinations,
             breedingRecords: finalBreedingRecords,
             cattleSales: finalCattleSales,
+            lactationRecords: finalLactationRecords,
             googleSheetsConfig,
             syncedRowKeys
           })
@@ -1237,6 +1335,8 @@ export const AppProvider = ({ children }) => {
         healthRecords,
         vaccinations,
         breedingRecords,
+        cattleSales,
+        lactationRecords,
         googleSheetsConfig,
         syncedRowKeys
       };
@@ -1269,6 +1369,8 @@ export const AppProvider = ({ children }) => {
     healthRecords,
     vaccinations,
     breedingRecords,
+    cattleSales,
+    lactationRecords,
     googleSheetsConfig,
     syncedRowKeys
   ]);
@@ -1317,6 +1419,27 @@ export const AppProvider = ({ children }) => {
   useEffect(() => {
     safeSetItem('dairy_cattle_sales', cattleSales);
   }, [cattleSales]);
+
+  useEffect(() => {
+    safeSetItem('dairy_lactation_records', lactationRecords);
+  }, [lactationRecords]);
+
+  // Flush offline lactation sync queue whenever browser reconnects
+  useEffect(() => {
+    const flushQueue = async () => {
+      const res = await dbService.flushLactationSyncQueue();
+      setPendingLactationSyncCount(res.remaining);
+      if (res.synced > 0) {
+        showSyncNotification({
+          type: 'success',
+          title: '✓ Lactation Sync Complete',
+          message: `${res.synced} offline lactation record(s) synced to cloud.`
+        });
+      }
+    };
+    window.addEventListener('online', flushQueue);
+    return () => window.removeEventListener('online', flushQueue);
+  }, [showSyncNotification]);
 
   useEffect(() => {
     safeSetItem('dairy_google_sheets_config', googleSheetsConfig);
@@ -1452,17 +1575,85 @@ export const AppProvider = ({ children }) => {
     dbService.deleteCattleSale(saleId).catch(() => {});
   };
 
-  // Milk Production Entry Actions
-  const addMilkEntry = (entry) => {
+  // Milk Production Entry Actions (auto-links active lactation & prevents duplicate animal+date+shift)
+  const addMilkEntry = (entry, options = {}) => {
+    const entryMode = entry.entryMode || 'animal_wise';
+    const entryDate = toIsoDate(entry.date) || getTodayIso();
+    const entryShift = entry.shift || 'morning';
+
+    // Resolve matching animal for animal_wise entries
+    let matchedAnimal = null;
+    if (entryMode === 'animal_wise') {
+      const qId = String(entry.permanentAnimalId || entry.animalId || '').toLowerCase().trim();
+      const qName = String(entry.animalName || '').toLowerCase().trim();
+      matchedAnimal = (animalsRef.current || []).find(a =>
+        (qId && (String(a.id || '').toLowerCase() === qId || String(a.tagNo || '').toLowerCase() === qId)) ||
+        (qName && qName.length >= 3 && String(a.name || '').toLowerCase() === qName)
+      ) || null;
+
+      // Prevent duplicate entry for same animal + date + shift unless explicitly overwriting
+      const duplicate = findDuplicateMilkEntry(milkEntriesRef.current, {
+        animalId: matchedAnimal?.id || entry.animalId,
+        tagNo: matchedAnimal?.tagNo || entry.animalId,
+        date: entryDate,
+        shift: entryShift,
+        entryMode: 'animal_wise'
+      });
+
+      if (duplicate && !options.allowOverwrite) {
+        return { success: false, duplicate: true, existing: duplicate };
+      }
+
+      if (duplicate && options.allowOverwrite) {
+        const activeLac = matchedAnimal ? findActiveLactationForAnimal(lactationRecordsRef.current, matchedAnimal) : null;
+        const updatedEntry = {
+          ...duplicate,
+          ...entry,
+          id: duplicate.id,
+          entryMode: 'animal_wise',
+          date: entryDate,
+          shift: entryShift,
+          permanentAnimalId: matchedAnimal?.id || duplicate.permanentAnimalId || null,
+          lactationId: entry.lactationId || duplicate.lactationId || activeLac?.id || null,
+          lactationNo: entry.lactationNo ?? duplicate.lactationNo ?? activeLac?.lactationNumber ?? matchedAnimal?.lactationNo ?? null
+        };
+        setMilkEntries(prev => {
+          const next = prev.map(m => (m.id === duplicate.id ? updatedEntry : m));
+          fastPartialSave('milkEntries', next, 'replace');
+          return next;
+        });
+        dbService.saveMilkEntry(updatedEntry);
+        if (matchedAnimal && Number(updatedEntry.fat) > 0) {
+          updateAnimal(matchedAnimal.id, { currentFat: Number(updatedEntry.fat) });
+        }
+        return { success: true, updated: true, entry: updatedEntry };
+      }
+    }
+
+    // Automatically associate active lactation when available
+    const activeLac = matchedAnimal
+      ? findActiveLactationForAnimal(lactationRecordsRef.current, matchedAnimal)
+      : null;
+
     const newEntry = {
       ...entry,
-      id: `MILK-${Date.now().toString().slice(-4)}`,
-      entryMode: entry.entryMode || 'animal_wise',
-      date: entry.date || new Date().toISOString().split('T')[0]
+      id: entry.id || `MILK-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`,
+      entryMode,
+      date: entryDate,
+      shift: entryShift,
+      permanentAnimalId: matchedAnimal?.id || entry.permanentAnimalId || null,
+      lactationId: entry.lactationId || activeLac?.id || null,
+      lactationNo: entry.lactationNo ?? activeLac?.lactationNumber ?? (matchedAnimal?.lactationNo || null)
     };
     setMilkEntries(prev => [newEntry, ...prev]);
     fastPartialSave('milkEntries', [newEntry], 'prepend');
     dbService.saveMilkEntry(newEntry);
+
+    // Keep animal's latest Fat % updated automatically
+    if (matchedAnimal && Number(newEntry.fat) > 0) {
+      updateAnimal(matchedAnimal.id, { currentFat: Number(newEntry.fat) });
+    }
+    return { success: true, entry: newEntry };
   };
 
   const addBulkMilkEntry = (bulkData) => {
@@ -1521,6 +1712,333 @@ export const AppProvider = ({ children }) => {
   const deleteMilkEntry = (id) => {
     setMilkEntries(prev => prev.filter(m => m.id !== id));
     dbService.deleteMilkEntry(id);
+  };
+
+  // ====================================================================
+  // Lactation Management Actions (Non-destructive & Duplicate-Safe)
+  // ====================================================================
+
+  const saveAnimalMilkingProfile = (animalId, profileData) => {
+    const animal = (animalsRef.current || []).find(a => a.id === animalId || a.tagNo === animalId);
+    if (!animal) return { success: false, error: 'Animal not found' };
+
+    const calvingDate = toIsoDate(profileData.calvingDate || profileData.lastCalvingDate) || null;
+    // Milking automatically starts from Delivery / Calving Date unless a separate Milk Start Date is entered
+    const milkStartDate = toIsoDate(profileData.milkStartDate) || calvingDate || null;
+    const plannedDryDays = Number(profileData.plannedDryDays || getDefaultDryDays(animal.type));
+    const plannedDryDate = toIsoDate(profileData.plannedDryDate)
+      || (milkStartDate && plannedDryDays > 0 ? addDaysToDate(milkStartDate, plannedDryDays) : null);
+    const lactationNo = Math.max(1, Number(profileData.lactationNo || animal.lactationNo || 1));
+    const morningMilkingTime = profileData.morningMilkingTime || animal.morningMilkingTime || '05:30';
+    const eveningMilkingTime = profileData.eveningMilkingTime || animal.eveningMilkingTime || '17:30';
+    const status = profileData.status || animal.status || 'milking';
+    const currentFat = profileData.currentFat !== undefined && profileData.currentFat !== ''
+      ? Number(profileData.currentFat)
+      : (animal.currentFat ?? 0);
+
+    const animalPatch = {
+      lastCalvingDate: calvingDate,
+      milkStartDate,
+      plannedDryDays,
+      morningMilkingTime,
+      eveningMilkingTime,
+      lactationNo,
+      status,
+      currentFat,
+      ...(status !== 'dry' ? { drySinceDate: null } : {})
+    };
+    updateAnimal(animal.id, animalPatch);
+
+    // Ensure at most ONE active lactation record per animal (create or update cleanly)
+    let savedLac = null;
+    if (milkStartDate || calvingDate) {
+      const existingActive = findActiveLactationForAnimal(lactationRecordsRef.current, animal);
+      if (existingActive) {
+        savedLac = normalizeLactationRecord({
+          ...existingActive,
+          tagNo: animal.tagNo,
+          animalName: animal.name,
+          animalType: animal.type,
+          lactationNumber: lactationNo,
+          calvingDate: calvingDate || existingActive.calvingDate,
+          milkStartDate: milkStartDate || existingActive.milkStartDate,
+          plannedDryDays,
+          plannedDryDate,
+          morningStartTime: morningMilkingTime,
+          eveningStartTime: eveningMilkingTime,
+          notes: profileData.notes !== undefined ? profileData.notes : existingActive.notes,
+          updatedAt: new Date().toISOString()
+        });
+      } else {
+        // Avoid duplicating an existing lactation number
+        const sameNum = (lactationRecordsRef.current || []).find(
+          l => l.animalId === animal.id && Number(l.lactationNumber) === lactationNo
+        );
+        if (sameNum) {
+          savedLac = normalizeLactationRecord({
+            ...sameNum,
+            tagNo: animal.tagNo,
+            animalName: animal.name,
+            animalType: animal.type,
+            calvingDate: calvingDate || sameNum.calvingDate,
+            milkStartDate: milkStartDate || sameNum.milkStartDate,
+            plannedDryDays,
+            plannedDryDate,
+            morningStartTime: morningMilkingTime,
+            eveningStartTime: eveningMilkingTime,
+            status: status === 'dry' ? 'dry' : 'active',
+            notes: profileData.notes !== undefined ? profileData.notes : sameNum.notes,
+            updatedAt: new Date().toISOString()
+          });
+        } else {
+          savedLac = normalizeLactationRecord({
+            id: `LAC-${animal.id.replace(/[^A-Z0-9]/gi, '')}-${lactationNo}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+            animalId: animal.id,
+            tagNo: animal.tagNo,
+            animalName: animal.name,
+            animalType: animal.type || 'buffalo',
+            lactationNumber: lactationNo,
+            calvingDate,
+            milkStartDate,
+            plannedDryDays,
+            plannedDryDate,
+            morningStartTime: morningMilkingTime,
+            eveningStartTime: eveningMilkingTime,
+            status: status === 'dry' ? 'dry' : 'active',
+            notes: profileData.notes || '',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }
+
+      setLactationRecords(prev => {
+        const next = [savedLac, ...prev.filter(l => l.id !== savedLac.id)];
+        safeSetItem('dairy_lactation_records', next);
+        fastPartialSave('lactationRecords', next, 'replace');
+        return next;
+      });
+      dbService.saveLactationRecord(savedLac).then(() => {
+        setPendingLactationSyncCount(dbService.getPendingLactationSyncCount());
+      });
+    }
+
+    return { success: true, lactation: savedLac };
+  };
+
+  const stopAnimalMilking = (animalId, stopData = {}) => {
+    const animal = (animalsRef.current || []).find(a => a.id === animalId || a.tagNo === animalId);
+    if (!animal) return { success: false, error: 'Animal not found' };
+
+    const stopDate = toIsoDate(stopData.milkStopDate) || getTodayIso();
+    const lastMorningMilk = Number(stopData.lastMorningMilk || 0);
+    const lastEveningMilk = Number(stopData.lastEveningMilk || 0);
+    const stopReason = stopData.reason || 'Planned Dry Period before Calving (प्रसव से पहले निर्धारित सूखा काल)';
+    const stopRemarks = stopData.remarks || '';
+
+    const activeLac = findActiveLactationForAnimal(lactationRecordsRef.current, animal);
+    const milkStartDate = activeLac?.milkStartDate || toIsoDate(animal.milkStartDate) || toIsoDate(stopData.milkStartDate) || null;
+    const totalLactationDays = milkStartDate ? calculateDaysInMilk(milkStartDate, stopDate) : Number(stopData.totalLactationDays || 0);
+    const lacNumber = activeLac?.lactationNumber || Number(animal.lactationNo || 1);
+
+    const closedLac = normalizeLactationRecord({
+      ...(activeLac || {}),
+      id: activeLac?.id || `LAC-${animal.id.replace(/[^A-Z0-9]/gi, '')}-${lacNumber}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+      animalId: animal.id,
+      tagNo: animal.tagNo,
+      animalName: animal.name,
+      animalType: animal.type || 'buffalo',
+      lactationNumber: lacNumber,
+      calvingDate: activeLac?.calvingDate || toIsoDate(animal.lastCalvingDate) || null,
+      milkStartDate,
+      milkStopDate: stopDate,
+      lastMorningMilk,
+      lastEveningMilk,
+      totalLactationDays,
+      stopReason,
+      stopRemarks,
+      morningStartTime: activeLac?.morningStartTime || animal.morningMilkingTime || '05:30',
+      eveningStartTime: activeLac?.eveningStartTime || animal.eveningMilkingTime || '17:30',
+      status: 'dry',
+      updatedAt: new Date().toISOString()
+    });
+
+    // Save closed lactation (preserves all previous records!)
+    setLactationRecords(prev => {
+      const next = [closedLac, ...prev.filter(l => l.id !== closedLac.id)];
+      safeSetItem('dairy_lactation_records', next);
+      fastPartialSave('lactationRecords', next, 'replace');
+      return next;
+    });
+    dbService.saveLactationRecord(closedLac).then(() => {
+      setPendingLactationSyncCount(dbService.getPendingLactationSyncCount());
+    });
+
+    // Update animal status to DRY and set drySinceDate
+    updateAnimal(animal.id, {
+      status: 'dry',
+      drySinceDate: stopDate,
+      milkStartDate: milkStartDate || animal.milkStartDate || null
+    });
+
+    // Optionally record last morning/evening milk entries if > 0 and not already entered for that date/shift
+    if (stopData.logFinalMilk !== false) {
+      if (lastMorningMilk > 0) {
+        addMilkEntry({
+          entryMode: 'animal_wise',
+          animalId: animal.tagNo,
+          permanentAnimalId: animal.id,
+          animalName: animal.name,
+          animalType: animal.type || 'buffalo',
+          date: stopDate,
+          shift: 'morning',
+          quantity: lastMorningMilk,
+          fat: Number(animal.currentFat || 0),
+          snf: 0,
+          rate: 0,
+          lactationId: closedLac.id,
+          lactationNo: closedLac.lactationNumber,
+          notes: 'Final milking before dry period'
+        });
+      }
+      if (lastEveningMilk > 0) {
+        addMilkEntry({
+          entryMode: 'animal_wise',
+          animalId: animal.tagNo,
+          permanentAnimalId: animal.id,
+          animalName: animal.name,
+          animalType: animal.type || 'buffalo',
+          date: stopDate,
+          shift: 'evening',
+          quantity: lastEveningMilk,
+          fat: Number(animal.currentFat || 0),
+          snf: 0,
+          rate: 0,
+          lactationId: closedLac.id,
+          lactationNo: closedLac.lactationNumber,
+          notes: 'Final milking before dry period'
+        });
+      }
+    }
+
+    return { success: true, lactation: closedLac };
+  };
+
+  const startNewLactation = (animalId, newLacData = {}) => {
+    const animal = (animalsRef.current || []).find(a => a.id === animalId || a.tagNo === animalId);
+    if (!animal) return { success: false, error: 'Animal not found' };
+
+    const calvingDate = toIsoDate(newLacData.calvingDate) || getTodayIso();
+    const milkStartDate = toIsoDate(newLacData.milkStartDate) || calvingDate;
+    const morningStartTime = newLacData.morningStartTime || animal.morningMilkingTime || '05:30';
+    const eveningStartTime = newLacData.eveningStartTime || animal.eveningMilkingTime || '17:30';
+    const plannedDryDays = Number(newLacData.plannedDryDays || getDefaultDryDays(animal.type));
+    const plannedDryDate = toIsoDate(newLacData.plannedDryDate)
+      || (milkStartDate && plannedDryDays > 0 ? addDaysToDate(milkStartDate, plannedDryDays) : null);
+
+    // Ensure unique incremented lactation number (never overwrites previous lactations!)
+    const suggestedNo = getNextLactationNumber(lactationRecordsRef.current, animal);
+    const requestedNo = Number(newLacData.lactationNumber || suggestedNo);
+    const existingNums = new Set(
+      (lactationRecordsRef.current || [])
+        .filter(l => l.animalId === animal.id)
+        .map(l => Number(l.lactationNumber))
+    );
+    const finalLacNo = existingNums.has(requestedNo) ? suggestedNo : Math.max(1, requestedNo);
+
+    // If an old active lactation still exists, archive it cleanly so we NEVER have duplicate active lactations!
+    const existingActive = findActiveLactationForAnimal(lactationRecordsRef.current, animal);
+    const archivedPrev = existingActive
+      ? normalizeLactationRecord({
+          ...existingActive,
+          milkStopDate: existingActive.milkStopDate || calvingDate,
+          totalLactationDays: existingActive.milkStartDate
+            ? calculateDaysInMilk(existingActive.milkStartDate, existingActive.milkStopDate || calvingDate)
+            : existingActive.totalLactationDays,
+          stopReason: existingActive.stopReason || 'Auto-closed upon new calving / lactation',
+          status: 'completed',
+          updatedAt: new Date().toISOString()
+        })
+      : null;
+
+    const newLac = normalizeLactationRecord({
+      id: `LAC-${animal.id.replace(/[^A-Z0-9]/gi, '')}-${finalLacNo}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+      animalId: animal.id,
+      tagNo: animal.tagNo,
+      animalName: animal.name,
+      animalType: animal.type || 'buffalo',
+      lactationNumber: finalLacNo,
+      calvingDate,
+      milkStartDate,
+      milkStopDate: null,
+      plannedDryDays,
+      plannedDryDate,
+      morningStartTime,
+      eveningStartTime,
+      status: 'active',
+      notes: newLacData.notes || '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+
+    setLactationRecords(prev => {
+      let next = prev.filter(l => l.id !== newLac.id);
+      if (archivedPrev) {
+        next = next.map(l => (l.id === archivedPrev.id ? archivedPrev : l));
+      }
+      next = [newLac, ...next];
+      safeSetItem('dairy_lactation_records', next);
+      fastPartialSave('lactationRecords', next, 'replace');
+      return next;
+    });
+
+    if (archivedPrev) {
+      dbService.saveLactationRecord(archivedPrev);
+    }
+    dbService.saveLactationRecord(newLac).then(() => {
+      setPendingLactationSyncCount(dbService.getPendingLactationSyncCount());
+    });
+
+    // Update animal profile to MILKING with new lactation number & dates
+    updateAnimal(animal.id, {
+      status: 'milking',
+      lactationNo: finalLacNo,
+      lastCalvingDate: calvingDate,
+      milkStartDate,
+      drySinceDate: null,
+      morningMilkingTime: morningStartTime,
+      eveningMilkingTime: eveningStartTime,
+      plannedDryDays
+    });
+
+    return { success: true, lactation: newLac, archivedPrevious: archivedPrev };
+  };
+
+  const updateLactationRecord = (id, updatedFields) => {
+    let updated = null;
+    setLactationRecords(prev => {
+      const next = prev.map(l => {
+        if (l.id !== id) return l;
+        // Preserve immutable identity: id, animalId, lactationNumber, createdAt
+        updated = normalizeLactationRecord({
+          ...l,
+          ...updatedFields,
+          id: l.id,
+          animalId: l.animalId,
+          lactationNumber: l.lactationNumber,
+          createdAt: l.createdAt,
+          updatedAt: new Date().toISOString()
+        });
+        dbService.saveLactationRecord(updated).then(() => {
+          setPendingLactationSyncCount(dbService.getPendingLactationSyncCount());
+        });
+        return updated;
+      });
+      safeSetItem('dairy_lactation_records', next);
+      fastPartialSave('lactationRecords', next, 'replace');
+      return next;
+    });
+    return updated;
   };
 
   // 🏭 Dairy Sale Actions (Sale to Dairy Plant / Chilling Center)
@@ -2837,6 +3355,18 @@ export const AppProvider = ({ children }) => {
       if (Array.isArray(cloudDb.healthRecords)) setHealthRecords(cloudDb.healthRecords);
       if (Array.isArray(cloudDb.vaccinations)) setVaccinations(cloudDb.vaccinations);
       if (Array.isArray(cloudDb.breedingRecords)) setBreedingRecords(cloudDb.breedingRecords);
+      if (Array.isArray(cloudDb.lactationRecords) && cloudDb.lactationRecords.length > 0) {
+        setLactationRecords(prev => {
+          const map = new Map();
+          prev.forEach(l => { if (l?.id) map.set(l.id, l); });
+          cloudDb.lactationRecords.forEach(l => { if (l?.id) map.set(l.id, l); });
+          const merged = Array.from(map.values());
+          safeSetItem('dairy_lactation_records', merged);
+          return merged;
+        });
+      }
+      await dbService.flushLactationSyncQueue();
+      setPendingLactationSyncCount(dbService.getPendingLactationSyncCount());
 
       // Save complete snapshot to IndexedDB
       await idbStorage.set('dairy_full_database', cloudDb);
@@ -2893,6 +3423,8 @@ export const AppProvider = ({ children }) => {
         healthRecords,
         vaccinations,
         breedingRecords,
+        lactationRecords,
+        pendingLactationSyncCount,
         stats,
         alerts,
 
@@ -2923,6 +3455,12 @@ export const AppProvider = ({ children }) => {
         addMilkEntry,
         addBulkMilkEntry,
         deleteMilkEntry,
+
+        // Lactation & Milking Management Methods
+        saveAnimalMilkingProfile,
+        stopAnimalMilking,
+        startNewLactation,
+        updateLactationRecord,
 
         // Dairy Plant Sale Methods & Centers
         dairyCenters,
